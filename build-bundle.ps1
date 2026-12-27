@@ -167,17 +167,14 @@ SELECT CHATS ON THIS COMPUTER
     for missing originals requests a second full iPhone backup stream.
     Leave all attachment types off for text only.
 
-READ A FOLDER WITH CHATGPT OR CLAUDE CODE
-  - In AI & Sync, save your chat selection under Privacy. In AI & Skills,
-    choose your assistant and check the chat count. Create Standalone
-    Folder makes one snapshot for both assistants. Optional
-    originals use extra space. Completed transcripts are included either way.
-  - Open only the new folder in your assistant. Start with INDEX.md.
-    Vault creates it locally. Your assistant may send data to its provider.
-  - Earlier copies stay on disk. The live local archive includes every chat.
-  - In Live AI Archive, choose Refresh Changes to check existing files
-    and reuse unchanged months. Rebuild AI Archive regenerates all months.
-    Both actions also update a configured shared archive using saved Privacy.
+REVIEW CHATS WITH CHATGPT, CLAUDE, MUSE OR ANOTHER FILE READER
+  - Open AI & Sync > AI Archive. The local archive includes all chats.
+  - To use Google Drive or OneDrive, review Privacy before setting up
+    a synced folder. Save the folder and choose Sync Now.
+  - Give the assistant access to just the ai-archive folder. Use Copy
+    review prompt or ask a question starting with INDEX.md. Your
+    assistant may send data to its provider.
+  - Leave Auto-update on import & sync enabled to keep the folder current.
 "@
 Set-Content -Path (Join-Path $BundleDir "QUICK-START.txt") -Value $QuickStart -Encoding UTF8
 

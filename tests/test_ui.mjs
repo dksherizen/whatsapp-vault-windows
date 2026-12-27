@@ -14,9 +14,9 @@ test("index.html has semantic landmarks, bespoke icon, calm layout, and the curr
   assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/static\/icon\.svg">/);
   const version = fs.readFileSync(path.resolve(webDir, "../../version.txt"), "utf8").trim();
   assert.ok(html.includes("Offline · v" + version));
-  assert.match(html, /Multi-PC Cloud Sync/);
+  assert.match(html, /Set up Google Drive or OneDrive/);
   assert.match(html, /AI Archive/);
-  assert.match(html, /AI Skills/);
+  assert.match(html, /Optional assistant instructions/);
   assert.match(html, /Work-Chats-Only Privacy/);
   assert.match(html, /Preview &amp; Pick Chats/);
   assert.match(html, /Live Transfer Log/);
@@ -124,7 +124,13 @@ test("standalone AI folders start private, labelled and unavailable until scope 
   assert.match(card, /id="ai-folder-result" class="[^"]*\bhidden\b/);
   assert.match(card, /data-open-folder="ai_snapshot"/);
   assert.match(card, /data-copy-from="ai-folder-path"/);
-  assert.match(card, /CLAUDE\.md and INDEX\.md/);
+  assert.match(card, /Read INDEX\.md first/);
+  assert.match(html, /<details[^>]*id="ai-export">/);
+  assert.ok(html.indexOf('id="ai-folder-card"') > html.indexOf('id="subtab-sync"'));
+  assert.ok(html.indexOf('id="ai-live-card"') < html.indexOf('id="subtab-privacy"'));
+  assert.match(html, /ChatGPT, Claude, Muse/);
+  assert.match(html, /data-copy-from="ai-review-prompt"/);
+  assert.doesNotMatch(html, /id="ai-folder-assistant"/);
 });
 
 test("live archive refresh and full rebuild are distinct, described actions with persistent feedback", () => {

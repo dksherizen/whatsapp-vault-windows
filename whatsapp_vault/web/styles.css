@@ -559,13 +559,15 @@ summary:focus-visible {
 .subtab-panel { display: none; flex-direction: column; gap: 18px; }
 .subtab-panel.active { display: flex; }
 
-/* Standalone AI folders */
+/* AI archive and optional exports */
 #subtab-ai .card-head { flex-wrap: wrap; }
 #subtab-ai .card-head > div { flex: 1 1 24rem; }
 #subtab-ai .card { overflow-wrap: anywhere; }
-#subtab-ai .inline-check { white-space: normal; }
-#subtab-ai .inline-check input { flex: none; }
-#subtab-ai .path-actions { flex-wrap: wrap; flex-shrink: 1; }
+#subtab-ai .inline-check, #ai-export .inline-check { white-space: normal; }
+#subtab-ai .inline-check input, #ai-export .inline-check input { flex: none; }
+#subtab-ai .path-actions, #ai-export .path-actions { flex-wrap: wrap; flex-shrink: 1; }
+#ai-folder-card { overflow-wrap: anywhere; }
+#ai-access-note { margin: 0; }
 #ai-folder-card .btn { white-space: normal; }
 .ai-folder-selection, .ai-folder-actions, .ai-folder-prompt {
   display: flex;

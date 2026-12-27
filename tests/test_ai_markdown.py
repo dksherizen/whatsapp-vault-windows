@@ -84,6 +84,25 @@ def assert_private_data_excluded(root):
         assert private not in combined
 
 
+def test_live_index_recent_links_respect_scope_and_refresh(db, tmp_path):
+    seed(db)
+    root = tmp_path / "shared" / "ai-archive"
+    scope = db.get_effective_sync_chat_ids()
+    archive.build_ai_archive(db, root, allowed_chat_ids=scope)
+    catalog = (root / "INDEX.md").read_text(encoding="utf-8")
+    recent = catalog.split("## Recent conversations")[1].split("## Archive Summary")[0]
+    assert recent.index("Logistics") < recent.index("Office")
+    assert "Secret group" not in catalog
+    for link in re.findall(r"\]\((Chats/[^)]+)\)", recent):
+        assert (root / link).is_file() and link.endswith("2025-01.md")
+    db.insert_message(chat_jid="office@g.us", timestamp=1738368000, body="Follow up")
+    archive.build_ai_archive(db, root, allowed_chat_ids=scope)
+    updated = (root / "INDEX.md").read_text(encoding="utf-8")
+    assert updated.index("Office") < updated.index("Logistics")
+    assert "2025-02.md" in updated
+    assert archive.build_ai_archive(db, root, allowed_chat_ids=scope).files_written == 0
+
+
 @pytest.mark.parametrize("include_media", [False, True])
 def test_standalone_folder_is_portable_selected_and_complete(db, tmp_path, include_media):
     media = seed(db)

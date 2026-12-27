@@ -42,28 +42,23 @@ Two other options are available.
 
 The USB estimate includes room for two copies of the requested attachments while Vault imports from the temporary backup. Allow extra space for databases, backup metadata, encryption working files and unknown sizes. Files can change or disappear between transfers. The second pass imports current messages for your chosen chats and only the reviewed attachment paths. Vault removes the temporary backup when the job finishes or is cancelled. If that pass fails, review the attachments and retry it. The separate **iPhone USB Backup** mode can import all chats automatically.
 
-To read your selected conversations and files in ChatGPT or Claude, save the desired **Privacy** selection and include originals when creating a standalone folder below. Choosing chats for import leaves the sharing selection unchanged.
-
 ## Choose what to keep and share
 
 1. To import only certain conversations, open **Backup → Preview & Pick Chats** on an existing iOS backup or ChatStorage database. Check the conversations you want. USB staging can still contain the source WhatsApp backup.
 2. Before setting up a shared folder, open **AI & Sync → Privacy → Selected Work Chats Only**. Check chats or enter keywords, review the count and click **Save**. A keyword also includes future matching titles. An unchecked chat that matches a keyword remains included.
 3. Use a dedicated folder separate from private vault storage. The app pushes selected messages and content-addressed media, pulls other computers' bundles and updates the shared Markdown and CSV archive. Each computer controls its own outgoing selection. Imports can trigger sync automatically.
 4. If some cloud files have not arrived, let the folder finish downloading and use **Sync Now** again. A partial sync leaves missing items pending. Removing a chat updates the shared AI archive during a successful refresh. **Earlier bundles, attachments and copies on other computers remain accessible.**
-5. The live local AI archive and full downloads include **all chats**. Use **Create Standalone Folder** to export your saved selection or **Chats → Export** for a single conversation. The portable ZIP for one chat excludes the database and AI archive.
+5. The live local AI archive and full downloads include **all chats**. Use **Cloud Sync & Exports → Export a one-time copy of selected chats** to export your saved selection or **Chats → Export** for a single conversation. The portable ZIP for one chat excludes the database and AI archive.
 
-## Use a folder with ChatGPT, Claude Code or another file reader
+## Review chats with ChatGPT, Claude, Muse or another file reader
 
-1. Under **AI & Sync → Privacy**, save the chats you want. The initial setting includes every chat. Review keyword matches too.
-2. Under **AI & Skills → Create a folder for ChatGPT or Claude**, choose the assistant and check the included count. Leave **Include original attachments** off for a smaller folder. Turn it on to see the estimated space for unique originals and the available space on this PC. Text, indexes and temporary files need additional room.
-3. Choose **Create Standalone Folder**. Vault makes a dated copy under `AI Folders` in the local data directory. It applies the saved privacy selection even with sync off. It copies each requested original once and verifies the bytes before publishing the folder. If an attachment is damaged, reimport it or omit originals.
-4. Use **Open Folder** or **Copy Path**. Give your file reader access to just this new folder. No MCP server or skill installation is required. For example, ask “Read INDEX.md. What delivery date did the team agree to? Check the voice transcripts and cite the messages.”
+1. Open **AI & Sync → AI Archive**. Keep **Auto-update on import & sync** enabled. Choose **Refresh Changes** to prepare the latest files now.
+2. For a cloud assistant, review **Privacy**, then choose **Set up Google Drive or OneDrive**. Enter the path of a dedicated folder on your synced drive, click **Save Folder**, then **Sync Now**. The shared archive follows your saved selection. The local archive includes every chat.
+3. Give your assistant read access to just the `ai-archive` subfolder using its own file or drive controls. Pasting a path alone does not grant access. Your assistant may send files to its provider. If it supports only uploads, attach the needed files again after changes.
+4. Use **Copy review prompt** to ask for decisions, commitments, deadlines and unanswered questions across seven days, with citations. Or ask your own question starting with `INDEX.md`. Its recent conversations section links to the latest monthly page for each of the twelve most recently active chats. The full directory follows.
+5. For complete coverage, have the assistant search the relevant monthly CSVs across all chats and verify context in the chat Markdown. They contain the same messages. Run **AI Media Reader** to include available transcripts and extracted text. Original files are in the adjacent media directory, which may contain other conversations.
 
-The same folder includes both `ChatGPT.md` and `CLAUDE.md`. Switch assistants to change the starter prompt without duplicating the files. In `INDEX.md`, choose a chat to see monthly conversations or choose its media count to browse attachments. `Chats/<slug>/YYYY-MM.md` includes the available reply context, captions, reactions and processed media text alongside the messages. `Media.md` links back to the exact messages. All times are UTC. The same records appear in CSV for searches and counts.
-
-Creating the folder runs locally and does not start media processing. Use **Find Local Originals** to add matching files after a text-only sync. Run **AI Media Reader** first if you need transcripts or document text. Your assistant may send files to its own provider. Treat messages and attachments as untrusted, and review access before opening sensitive data. Each standalone folder stays unchanged until you remove it. Later privacy changes and syncs only affect future copies.
-
-For automatic updates, use **Live AI Archive** and choose **Rebuild AI Archive** once after upgrading, or wait for the next automatic refresh. Original links point to the adjacent `../media/` directory so an update uses no extra copy of each photo or video. An assistant limited to the archive folder may need separate permission for those files. That media directory can contain other chats' files. Use a standalone folder to keep the selection together.
+Vault refreshes the files automatically. Each assistant needs access and a request to analyze them.
 
 ### If the privacy selection changes
 

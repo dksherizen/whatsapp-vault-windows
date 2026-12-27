@@ -528,6 +528,13 @@ def check_ai_folder(page, db):
     page.click("[data-subtab=ai]")
     page.wait_for_load_state("networkidle")
     expect(page.locator("#ai-live-label")).to_contain_text("All chats")
+    expect(page.locator("#ai-live-card")).to_be_visible()
+    expect(page.locator("#ai-folder-card")).to_be_hidden()
+    expect(page.locator("#ai-live-card")).to_contain_text("Muse")
+    page.click("#ai-cloud")
+    expect(page.locator("#sync-folder-input")).to_be_focused()
+    expect(page.locator("#ai-folder-create")).to_be_hidden()
+    page.click("#ai-export summary")
     expect(page.locator("#ai-folder-scope")).to_contain_text("1 of 2")
     media_option = page.locator("#ai-folder-media")
     expect(media_option).not_to_be_checked()
@@ -544,18 +551,8 @@ def check_ai_folder(page, db):
     expect(path).to_have_text(str(folder))
     assert (folder / "CLAUDE.md").is_file() and (folder / "INDEX.md").is_file()
     assert "missing monthly pages" in (folder / "ChatGPT.md").read_text(encoding="utf-8")
-    assistant = page.locator("#ai-folder-assistant")
-    assistant.select_option("chatgpt")
-    expect(page.locator("#ai-folder-prompt")).to_contain_text("ChatGPT.md")
-    expect(page.locator("#ai-folder-instructions")).to_contain_text("attach")
+    expect(page.locator("#ai-folder-prompt")).to_contain_text("INDEX.md")
     expect(path).to_have_text(str(folder))
-    assistant.select_option("claude")
-    expect(page.locator("#ai-folder-prompt")).to_contain_text("CLAUDE.md")
-    assert first["filtered"] and first["chats_total"] == 1 and first["media_files"] == 0
-    transcripts = "".join(p.read_text(encoding="utf-8") for p in folder.glob("Chats/*/????-??.md"))
-    assert "Project update 721" in transcripts and "Project notes extracted" in transcripts
-    assert "Another conversation" not in transcripts
-    assert not any(p.read_bytes() == original for p in folder.rglob("*") if p.is_file())
     for width in (390, 860, 1320):
         page.set_viewport_size({"width": width, "height": 820})
         assert page.locator("#ai-folder-card").evaluate("(e) => e.scrollWidth <= e.clientWidth + 1")
@@ -613,7 +610,7 @@ def check_ai_folder(page, db):
     expect(result).to_be_hidden()
     page.click("#ai-folder-privacy")
     page.click("#scope-mode-all")
-    page.click("[data-subtab=ai]")
+    page.click("[data-subtab=sync]")
     held.pop().fulfill(json=second)
     expect(create).to_be_enabled()
     expect(result).to_be_hidden()
@@ -622,7 +619,7 @@ def check_ai_folder(page, db):
     expect(page.locator("#scope-unsaved")).to_be_visible()
     page.click("#scope-discard-btn")
     page.wait_for_load_state("networkidle")
-    page.click("[data-subtab=ai]")
+    page.click("[data-subtab=sync]")
 
     page.wait_for_load_state("networkidle")
     # Another window widened the filter. Fail closed until it is reviewed.

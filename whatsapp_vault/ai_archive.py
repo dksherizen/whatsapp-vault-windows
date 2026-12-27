@@ -644,7 +644,7 @@ def _build_archive(
     }
     write_if_changed("index.json", json.dumps(index_doc, ensure_ascii=False, indent=2) + "\n")
 
-    write_if_changed("INDEX.md", md.archive_index(index_doc))
+    write_if_changed("INDEX.md", md.archive_index(index_doc, live=not portable and snapshot is None))
 
     from .ai_skills import render_archive_skill_files
 
@@ -784,8 +784,7 @@ def create_ai_folder(
 
 def get_ai_archive_status(db: VaultDB, local_target: Path) -> dict[str, Any]:
     enabled = db.get_setting("ai_archive_enabled", "1") != "0"
-    last_ts_str = db.get_setting("last_ai_archive_ts", "")
-    last_ts = float(last_ts_str) if last_ts_str else None
+    last_ts = None
     sync_folder = db.get_setting("sync_folder", "").strip()
     active_dir = (Path(sync_folder) / "ai-archive") if sync_folder else local_target
     state_file = active_dir / ".ai-archive-state.json"
@@ -800,6 +799,8 @@ def get_ai_archive_status(db: VaultDB, local_target: Path) -> dict[str, Any]:
         st = json.loads(state_file.read_text(encoding="utf-8")) if state_file.is_file() else None
         if isinstance(st, dict):
             interrupted = st.get("complete") is False
+            if index_exists and not interrupted:
+                last_ts = float(st.get("updated_at") or 0) or None
             months_total, chats_total, messages_indexed = (
                 int(st.get(k) or 0) for k in ("months_total", "chats_total", "messages_indexed")
             )

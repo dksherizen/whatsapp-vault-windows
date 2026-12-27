@@ -104,7 +104,10 @@ def exercise(page, db, shared):
     # A rule change from a different window must require a fresh review.
     page.click("[data-view=exports]")
     page.click("[data-subtab=ai]")
-    expect(page.locator("#ai-folder-scope")).to_contain_text("1 of 3")
+    expect(page.locator("#ai-live-label")).to_contain_text("Shared")
+    expect(page.locator("#ai-copy-review")).to_be_enabled()
+    expect(page.locator("#ai-review-prompt")).to_contain_text("media_ai_text")
+    expect(page.locator("#ai-folder-card")).to_be_hidden()
     db.set_sync_filter(mode="selected", allowed_chat_ids=[])
     with page.expect_response(UPDATE) as stale:
         page.click("#ai-refresh-btn")
