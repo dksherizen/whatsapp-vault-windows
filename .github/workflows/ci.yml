@@ -1,0 +1,175 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12"]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dev dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements-dev.txt
+
+      - name: Lint Python (ruff)
+        run: ruff check --select F whatsapp_vault tests checks
+
+      - name: Compile-check Python
+        run: python -m compileall -q whatsapp_vault tests
+
+      - name: Run Python test suite
+        run: python -m pytest -q
+
+      - name: Syntax-check & test frontend JS
+        run: |
+          node --check whatsapp_vault/web/app.js
+          node --test tests/test_ui.mjs
+
+      - name: Exercise local browser flows with synthetic data
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install playwright
+          python -m checks.browser_smoke
+          python -m checks.chat_picker
+          python -m checks.phone_import
+          python -m checks.selected_media
+          python -m checks.local_originals
+          python -m checks.archive_refresh
+
+  build-windows-bundle:
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read app version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content -Raw version.txt).Trim()
+          if (-not $v) { throw "version.txt is empty" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "App version: $v"
+
+      - name: Build self-contained Windows coworker portable bundle
+        shell: pwsh
+        run: .\build-bundle.ps1
+
+      - name: Build Windows Setup Installer (.exe) with NSIS
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) {
+            foreach ($cand in @(
+              "C:\Program Files (x86)\NSIS\makensis.exe",
+              "C:\Program Files\NSIS\makensis.exe"
+            )) {
+              if (Test-Path $cand) { $makensis = $cand; break }
+            }
+          }
+          if (-not $makensis) {
+            Write-Host "NSIS not found — installing via Chocolatey..."
+            choco install nsis -y --no-progress
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not (Test-Path $makensis)) {
+            throw "makensis.exe could not be located."
+          }
+          $outExe = "..\dist\WhatsApp-Vault-Setup-$ver.exe"
+          Write-Host "Compiling installer with $makensis -> dist\WhatsApp-Vault-Setup-$ver.exe"
+          & $makensis /V3 "/DAPP_VERSION=$ver" "/DBUNDLE_DIR=..\dist\WhatsAppVault-Windows" "/DOUT_FILE=$outExe" "installer\WhatsAppVault.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path "dist\WhatsApp-Vault-Setup-$ver.exe")) {
+            throw "Expected installer dist\WhatsApp-Vault-Setup-$ver.exe was not created."
+          }
+
+      - name: Test installed runtime and data preservation on reinstall
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $setup = (Resolve-Path "dist/WhatsApp-Vault-Setup-$ver.exe").Path
+          $target = Join-Path $env:RUNNER_TEMP ("Vault test " + [guid]::NewGuid())
+          foreach ($stage in "seed", "verify") {
+            # NSIS requires /D to be the final argument, without quotes.
+            $process = Start-Process -FilePath $setup -ArgumentList "/S /D=$target" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "Setup failed with exit code $($process.ExitCode)" }
+            if (-not (Test-Path "$target\WhatsAppVault.exe")) { throw "Launcher missing" }
+            & "$target\python\python.exe" checks/installed_vault.py $stage $target $ver
+            if ($LASTEXITCODE -ne 0) { throw "Installed vault check failed at $stage" }
+          }
+
+      - name: Upload Windows Installer & Portable ZIP artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WhatsAppVault-Windows-v${{ steps.ver.outputs.version }}
+          path: |
+            dist/WhatsApp-Vault-Setup-${{ steps.ver.outputs.version }}.exe
+            dist/WhatsAppVault-Windows-Portable.zip
+          retention-days: 30
+
+      - name: Publish Windows Installer & Portable ZIP to GitHub Releases
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $tag = "v$ver"
+          $setupExe = "dist\WhatsApp-Vault-Setup-$ver.exe"
+          $portableZip = "dist\WhatsAppVault-Windows-Portable.zip"
+          $notes = @(
+            "WhatsApp Vault v$ver — Local WhatsApp backup for Windows."
+            ""
+            "### Downloads"
+            "- **WhatsApp-Vault-Setup-$ver.exe** — Recommended one-click per-user Windows installer (no admin rights required; adds Start Menu & Desktop shortcuts; bundles Python 3.12 + pymobiledevice3)."
+            "- **WhatsAppVault-Windows-Portable.zip** — Unzip-and-run portable folder edition."
+            ""
+            "### Coworker Setup (2 Steps)"
+            "1. Install the free **Apple Devices** app from the Microsoft Store (one-time, for Apple's official iPhone USB driver)."
+            "2. Run **WhatsApp-Vault-Setup-$ver.exe** and launch **WhatsApp Vault**."
+          ) -join "`n"
+
+          $ErrorActionPreference = "Continue"
+          gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+
+          if ($exists) {
+            Write-Host "Updating existing GitHub Release $tag ..."
+            gh release upload $tag $setupExe $portableZip --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            gh release edit $tag --title "WhatsApp Vault $tag" --notes $notes --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+          } else {
+            Write-Host "Creating GitHub Release $tag ..."
+            gh release create $tag $setupExe $portableZip --target "${{ github.sha }}" --title "WhatsApp Vault $tag" --notes $notes --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }

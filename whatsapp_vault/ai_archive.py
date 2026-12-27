@@ -1,0 +1,818 @@
+"""Incremental Markdown and CSV archive and standalone AI folder exports."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import tempfile
+import time
+import uuid
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
+
+from . import ai_markdown as md
+from .archive_reuse import ArchiveReuse
+from .db import VaultDB, format_media_ai_text
+from .media import valid_media_path
+
+MESSAGE_CSV_COLUMNS = [
+    "timestamp_iso",
+    "date",
+    "time",
+    "chat_id",
+    "chat_name",
+    "chat_type",
+    "sender",
+    "direction",
+    "message_type",
+    "text",
+    "reply_to_sender",
+    "reply_to_snippet",
+    "reactions",
+    "media_type",
+    "media_rel_path",
+    "media_ai_text",
+    "message_id",
+]
+
+CHATS_INDEX_COLUMNS = [
+    "chat_id",
+    "chat_name",
+    "chat_type",
+    "message_count",
+    "media_count",
+    "first_message_iso",
+    "last_message_iso",
+    "months_csv",
+    "folder_path",
+]
+
+MONTHS_INDEX_COLUMNS = [
+    "month",
+    "message_count",
+    "chat_count",
+    "media_count",
+    "file_path",
+]
+
+_CSV_BUFFER_BYTES = 2 * 1024 * 1024
+_SENDER = MESSAGE_CSV_COLUMNS.index("sender")
+_AI_TEXT = MESSAGE_CSV_COLUMNS.index("media_ai_text")
+_MEDIA_PATH = MESSAGE_CSV_COLUMNS.index("media_rel_path")
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+@dataclass
+class AIArchiveReport:
+    target_dir: str
+    months_total: int
+    chats_total: int
+    messages_indexed: int
+    media_indexed: int
+    files_written: int
+    files_unchanged: int
+    updated_at: float
+    files_pruned: int = 0
+    filtered: bool = False
+    media_enriched: int = 0
+    months_reused: int = 0
+    messages_reused: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "target_dir": self.target_dir,
+            "months_total": self.months_total,
+            "months_reused": self.months_reused,
+            "messages_reused": self.messages_reused,
+            "chats_total": self.chats_total,
+            "messages_indexed": self.messages_indexed,
+            "media_indexed": self.media_indexed,
+            "media_enriched": self.media_enriched,
+            "files_written": self.files_written,
+            "files_unchanged": self.files_unchanged,
+            "files_pruned": self.files_pruned,
+            "filtered": self.filtered,
+            "updated_at": self.updated_at,
+        }
+
+
+def make_chat_slug(title: str, jid: str) -> str:
+    """Create a deterministic filesystem-safe folder slug: <safe-chat-slug>__<short-id>."""
+    base = SLUG_RE.sub("-", (title or "chat").lower()).strip("-")[:42] or "chat"
+    short_id = hashlib.sha256((jid or title).encode("utf-8")).hexdigest()[:8]
+    return f"{base}__{short_id}"
+
+
+def _atomic_write_text(path: Path, content: str | Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{uuid.uuid4().hex[:8]}.tmp"
+    out = tmp.open("xb")
+    try:
+        with out:
+            if isinstance(content, Path):
+                with content.open("rb") as source:
+                    shutil.copyfileobj(source, out, length=256 * 1024)
+            else:
+                out.write(content.encode("utf-8"))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def spreadsheet_text(value: Any) -> Any:
+    """Force formula-like values to text in spreadsheets. JSON stays verbatim."""
+    if not isinstance(value, str):
+        return value
+    if value.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")):
+        return "'" + value
+    return value
+
+
+def _render_csv(columns: list[str], rows: list[list[Any]]) -> str:
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf, dialect="excel")
+    writer.writerow(columns)
+    writer.writerows(map(spreadsheet_text, row) for row in rows)
+    return buf.getvalue()
+
+
+def _format_reactions(reactions_json: str) -> str:
+    try:
+        items = json.loads(reactions_json or "[]")
+    except json.JSONDecodeError:
+        return ""
+    if not isinstance(items, list):
+        return ""
+    parts = []
+    for item in items:
+        if isinstance(item, dict):
+            emoji = str(item.get("emoji") or "").strip()
+            sender = str(item.get("sender") or "").strip()
+            if emoji:
+                parts.append(f"{emoji}({sender})" if sender else emoji)
+        elif isinstance(item, str) and item.strip():
+            parts.append(item.strip())
+    return " ".join(parts)
+
+
+def _ts_parts(ts: float) -> tuple[str, str, str, str, str]:
+    dt = _EPOCH + timedelta(seconds=float(ts or 0.0))
+    iso = dt.isoformat(timespec="seconds").replace("+00:00", "Z")
+    return iso, iso[:10], iso[11:19], iso[:4], iso[:7]
+
+
+@dataclass
+class _Snapshot:
+    """Track only originals referenced by this exact export revision."""
+
+    include_media: bool
+    filtered: bool
+    originals: dict[str, tuple[str, int]] = field(default_factory=dict)
+
+
+class _MessageFiles:
+    """Spool every view with one shared buffer budget and one source cursor."""
+
+    def __init__(self, scratch: Path, snapshot: _Snapshot | None) -> None:
+        self.scratch = scratch
+        self.snapshot = snapshot
+        self.media_root = "../../../media" if snapshot is None else (
+            "../../media" if snapshot.include_media else None
+        )
+        self.paths: dict[str, Path] = {}
+        self.buffers: dict[str, bytearray] = {}
+        self.pending_bytes = 0
+        self.last_day: dict[int, str] = {}
+        self.line = io.StringIO(newline="")
+        self.writer = csv.writer(self.line)
+        self.writer.writerow(MESSAGE_CSV_COLUMNS)
+        self.header = self.line.getvalue().encode("utf-8")
+
+    def _append(self, rel: str, data: bytes, header: bytes = b"") -> None:
+        if rel not in self.paths:
+            self.paths[rel] = self.scratch / str(len(self.paths))
+            self.buffers[rel] = bytearray(header)
+            self.pending_bytes += len(header)
+        if rel not in self.buffers:
+            self.buffers[rel] = bytearray()
+        self.buffers[rel].extend(data)
+        self.pending_bytes += len(data)
+
+    def add_media(self, chat: dict, row: list[Any], message: dict) -> None:
+        page = f"Chats/{chat['slug']}/Media.md"
+        entry = md.media_entry(row, message, self.media_root)
+        header = md.media_header(chat["chat_name"]).encode() if page not in self.paths else b""
+        self._append(page, entry.encode(), header)
+        if self.pending_bytes >= _CSV_BUFFER_BYTES:
+            self.flush()
+
+    def add(self, month_file: str, chat: dict, row: list[Any], message: dict, *, with_media: bool = True) -> None:
+        month = row[0][:7]
+        title = chat["chat_name"]
+        folder = f"Chats/{chat['slug']}"
+        page = f"{folder}/{month}.md"
+        new_day = row[1] != self.last_day.get(chat["chat_id"])
+        self.last_day[chat["chat_id"]] = row[1]
+        block = md.message_block(row, message, self.media_root, new_day)
+        header = md.month_header(title, month).encode() if page not in self.paths else b""
+        self._append(page, block.encode(), header)
+        sha = message["media_sha256"]
+        if sha:
+            rel = message["media_rel_path"]
+            if self.snapshot and self.snapshot.include_media:
+                if not valid_media_path(sha, rel):
+                    raise ValueError("Attachment unavailable. Reimport it or create the folder without originals.")
+                self.snapshot.originals[sha] = (rel, message["media_size_bytes"])
+            if with_media:
+                self.add_media(chat, row, message)
+            if self.media_root is None:
+                row[_MEDIA_PATH] = ""
+
+        self.line.seek(0)
+        self.line.truncate()
+        self.writer.writerow(map(spreadsheet_text, row))
+        data = self.line.getvalue().encode("utf-8")
+        self._append(month_file, data, self.header)
+        self._append(f"{chat['folder_path']}/{month}.csv", data, self.header)
+        if self.pending_bytes >= _CSV_BUFFER_BYTES:
+            self.flush()
+
+    def flush(self) -> None:
+        # Avoid keeping a descriptor (or a large buffer) per active chat.
+        for rel, data in self.buffers.items():
+            with self.paths[rel].open("ab") as stream:
+                stream.write(data)
+        self.buffers.clear()
+        self.pending_bytes = 0
+
+
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(256 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def archive_chat_slugs(chats: list[dict[str, Any]]) -> dict[int, str]:
+    """Keep existing short paths unless two chats would share one directory."""
+    slugs = {c["id"]: make_chat_slug(c["title"], c["jid"]) for c in chats}
+    counts = Counter(slugs.values())
+    for ch in chats:
+        cid = ch["id"]
+        if counts[slugs[cid]] > 1:
+            slugs[cid] += hashlib.sha256(ch["jid"].encode("utf-8")).hexdigest()[8:16]
+    if len(set(slugs.values())) != len(slugs):
+        raise ValueError("Cannot assign unique CSV folders to every chat.")
+    return slugs
+
+
+def message_csv_row(m: dict[str, Any], ch: dict[str, Any]) -> list[Any]:
+    """Project one snapshot row before spreadsheet escaping."""
+    iso, date_s, time_s, _, _ = _ts_parts(m["timestamp"])
+    reply_sender = m["reply_sender"] or ""
+    if not reply_sender and m["reply_from_me"] is not None:
+        reply_sender = "You" if m["reply_from_me"] else ch["title"]
+    return [
+        iso, date_s, time_s, ch["id"], ch["title"], "group" if ch["is_group"] else "direct",
+        m.get("sender_name") or ("You" if m.get("from_me") else ch["title"]),
+        "outgoing" if m.get("from_me") else "incoming",
+        m.get("message_type") or "text",
+        m.get("body") or m.get("media_caption") or "",
+        reply_sender,
+        (m.get("reply_preview") or "").replace("\r", " ").replace("\n", " ")[:140],
+        _format_reactions(m.get("reactions_json") or "[]"),
+        (m.get("media_mime_type") or "") if m.get("media_sha256") else "",
+        f"media/{m['media_rel_path']}" if valid_media_path(m.get("media_sha256"), m.get("media_rel_path")) else "",
+        format_media_ai_text(m) if m.get("media_sha256") else "",
+        str(m.get("external_id") or f"msg_{m['id']}"),
+    ]
+
+
+def _collect_rows(
+    db: VaultDB, allowed: Optional[Iterable[int]], files: _MessageFiles, reuse: ArchiveReuse | None,
+    progress: Callable[[str], None] | None = None,
+):
+    """Read one committed revision and release it before publishing to a slow share."""
+    months: dict[str, dict[str, Any]] = {}
+    enriched = {"voice": set(), "image": set(), "document": set()}
+    enriched_refs = 0
+    first = last = ""
+    with db.archive_queries(allowed) as (chats, query):
+        slugs = archive_chat_slugs(chats)
+        stats = {}
+        for chat in chats:
+            cid = chat["id"]
+            stats[cid] = {
+                "chat_id": cid, "jid": chat["jid"], "chat_name": chat["title"],
+                "chat_type": "group" if chat["is_group"] else "direct",
+                "slug": slugs[cid], "folder_path": f"by-chat/{slugs[cid]}",
+                "message_count": 0, "media_count": 0, "first_iso": "", "last_iso": "",
+                "months": set(), "participants": set(),
+            }
+        by_id = {chat["id"]: chat for chat in chats}
+        reviewing = reuse is not None and reuse.reviewing
+        for count, message in enumerate(query(), 1):
+            if progress and count % 5000 == 0:
+                progress(f"Checking the AI archive against imported messages: {count:,} reviewed…")
+            cid = message["chat_id"]
+            if reviewing:
+                # Summarize directly from the committed source. No cached titles,
+                # participants, counts or paths ever enter the rebuilt catalogs.
+                iso = _ts_parts(message["timestamp"])[0]
+                sender = message["sender_name"] or ("You" if message["from_me"] else by_id[cid]["title"])
+            else:
+                row = message_csv_row(message, by_id[cid])
+                iso, sender = row[0], row[_SENDER]
+            month = iso[:7]
+            if month not in months:
+                months[month] = {
+                    "month": month, "message_count": 0, "chat_count": 0, "media_count": 0,
+                    "file_path": f"by-month/{month[:4]}/{month}.csv",
+                }
+            entry = months[month]
+            st = stats[cid]
+            if reuse is not None:
+                reuse.observe(month, entry["file_path"], st, message)
+            if not reviewing:
+                files.add(entry["file_path"], st, row, message)
+            first = first or iso
+            last = iso
+            entry["message_count"] += 1
+            st["message_count"] += 1
+            if month not in st["months"]:
+                st["months"].add(month)
+                entry["chat_count"] += 1
+            if sender:
+                st["participants"].add(sender)
+            st["first_iso"] = st["first_iso"] or iso
+            st["last_iso"] = iso
+            if message["media_sha256"]:
+                st["media_count"] += 1
+                if message["media_rel_path"]:
+                    entry["media_count"] += 1
+                enriched_text = format_media_ai_text(message) if reviewing else row[_AI_TEXT]
+                if enriched_text:
+                    enriched_refs += 1
+                    kind = (message["kind"] or "").lower()
+                    if kind in enriched:
+                        enriched[kind].add(message["media_sha256"])
+        if reviewing:
+            # Use actual first/last timestamps, avoiding a second conversion at
+            # the UTC month boundary. Queries share the input scan's WAL snapshot.
+            ranges, media_chats = reuse.changed()
+            for number, bounds in enumerate(ranges, 1):
+                if progress:
+                    progress(f"Updating AI archive date ranges: {number:,} of {len(ranges):,}…")
+                for message in query(bounds=bounds):
+                    cid = message["chat_id"]
+                    row = message_csv_row(message, by_id[cid])
+                    files.add(months[row[0][:7]]["file_path"], stats[cid], row, message, with_media=False)
+            if media_chats:
+                if progress:
+                    progress("Updating attachment lists in the AI archive…")
+                for message in query(media_chats=media_chats):
+                    cid = message["chat_id"]
+                    files.add_media(stats[cid], message_csv_row(message, by_id[cid]), message)
+    files.flush()
+    return list(months.values()), stats, enriched, enriched_refs, first, last
+
+
+def _stale_files(root: Path, expected: dict[str, str]) -> tuple[list[Path], list[Path]]:
+    """Identify only generated names and abandoned atomic-write files."""
+    stale = []
+    folders = []
+
+    def leftover(path: Path) -> str:
+        match = re.fullmatch(r"\.(.+)\.[a-f0-9]{8}\.tmp", path.name)
+        return match[1] if match else ""
+
+    def check_temp(path: Path) -> None:
+        # A different PC could still be writing its own replacement.
+        if path.is_symlink() or time.time() - path.stat().st_mtime < 60:
+            raise RuntimeError("Another archive update may be active. Retry in a minute.")
+        stale.append(path)
+
+    for parent in (root, root / "AI-SKILLS"):
+        if parent.resolve() != parent:
+            raise ValueError("Archive directory redirects elsewhere.")
+        if parent.is_dir():
+            for path in parent.iterdir():
+                name = leftover(path)
+                if name and path.is_file() and (
+                    (parent / name).relative_to(root).as_posix() in expected
+                    or (parent == root and name == ".ai-archive-state.json")
+                ):
+                    check_temp(path)
+
+    for section in ("by-chat", "by-month", "Chats"):
+        parent = root / section
+        if parent.resolve() != parent:
+            raise ValueError(f"Archive directory redirects elsewhere: {section}")
+        if not parent.is_dir():
+            continue
+        for folder in parent.iterdir():
+            if not folder.is_dir():
+                continue
+            if section in ("by-chat", "Chats"):
+                if not re.fullmatch(r"[a-z0-9-]+__(?:[a-f0-9]{8}){1,2}", folder.name):
+                    continue
+            elif not re.fullmatch(r"(?:[0-9]{4}|[0-9]{3}-|[0-9]{2}-[01]|[0-9]-[01][0-9])", folder.name):
+                continue
+            if folder.resolve() != folder:
+                raise ValueError("Archive folder redirects elsewhere.")
+            folders.append(folder)
+            for path in folder.iterdir():
+                tmp_name = leftover(path)
+                name = tmp_name or path.name
+                # Older Unix builds used 1–3 digits for years before 1000.
+                if section == "Chats":
+                    if not re.fullmatch(r"(?:INDEX|Media|[0-9]{4}-(?:0[1-9]|1[0-2]))\.md", name):
+                        continue
+                elif not re.fullmatch(r"[0-9]{1,4}-(?:0[1-9]|1[0-2])\.csv", name):
+                    continue
+                if section == "by-month" and folder.name != name[:4]:
+                    continue
+                if tmp_name:
+                    check_temp(path)
+                elif path.relative_to(root).as_posix() not in expected:
+                    stale.append(path)
+    return stale, folders
+
+
+def build_ai_archive(
+    db: VaultDB,
+    target_dir: Path,
+    *,
+    full_rebuild: bool = False,
+    portable: bool = False,
+    allowed_chat_ids: Optional[Iterable[int]] = None,
+    progress: Callable[[str], None] | None = None,
+) -> AIArchiveReport:
+    """Build or incrementally refresh the Markdown and CSV archive at target_dir.
+
+    When allowed_chat_ids is provided, ONLY those chats are indexed and any stale
+    generated per-chat or monthly files belonging to unselected chats are pruned.
+    """
+    target = Path(target_dir).expanduser()
+    root = target.parent.resolve() / target.name
+    _check_target(root)
+    with tempfile.TemporaryDirectory(prefix="wavault-csv-") as tmp:
+        report = _build_archive(
+            db, root, Path(tmp),
+            full_rebuild, portable, allowed_chat_ids, progress=progress,
+        )
+    return report
+
+
+def _check_target(path: Path) -> None:
+    if path.resolve() != path:
+        raise ValueError("Archive path redirects outside its expected location.")
+
+
+def _verified_page(path: Path, expected: str) -> bool:
+    _check_target(path)
+    return path.is_file() and _file_digest(path) == expected
+
+
+def _build_archive(
+    db: VaultDB, root: Path, scratch: Path, full_rebuild: bool, portable: bool,
+    allowed_chat_ids: Optional[Iterable[int]], snapshot: _Snapshot | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> AIArchiveReport:
+    _check_target(root / ".ai-archive-state.json")
+    root.mkdir(parents=True, exist_ok=True)
+    state_file = root / ".ai-archive-state.json"
+
+    previous = {}
+    if not full_rebuild and state_file.is_file():
+        try:
+            data = json.loads(state_file.read_text(encoding="utf-8"))
+            if (isinstance(data, dict) and data.get("complete") is not False
+                    and isinstance(data.get("file_hashes"), dict)):
+                previous = data
+        except (OSError, ValueError, RecursionError):
+            pass
+    prev_hashes = previous.get("file_hashes", {})
+    is_filtered = snapshot.filtered if snapshot else allowed_chat_ids is not None
+    new_hashes: dict[str, str] = {}
+    files_written: dict[Path, str | Path] = {}
+
+    def write_if_changed(rel_path: str, content: str | Path) -> None:
+        digest = _file_digest(content) if isinstance(content, Path) else hashlib.sha256(content.encode()).hexdigest()
+        new_hashes[rel_path] = digest
+        full_path = root / rel_path
+        # A sync client may deliver the state file before the CSV it describes.
+        if prev_hashes.get(rel_path) == digest and _verified_page(full_path, digest):
+            return
+        _check_target(full_path)
+        files_written[full_path] = content
+
+    # Keep only two small sets of opaque receipts in the private vault. Another
+    # target can reuse them only for identical source data AND identical files.
+    key = "archive_receipts." + ("local" if root == db.db_path.parent / "ai-archive" else "mirror")
+    reuse = None
+    saved = ""
+    if not portable and snapshot is None:
+        saved = db.get_setting(key)
+        reuse = ArchiveReuse(saved, prev_hashes, is_filtered)
+    # An iterator must survive a repair pass without silently becoming empty.
+    if allowed_chat_ids is not None:
+        allowed_chat_ids = tuple(allowed_chat_ids)
+    files = _MessageFiles(scratch, snapshot)
+    rows = _collect_rows(db, allowed_chat_ids, files, reuse, progress)
+    if progress:
+        progress("Verifying previously saved AI archive pages…")
+    # Release the database snapshot before checking a potentially slow drive.
+    # On damage, retry once with a fresh snapshot and no unverified inputs.
+    if reuse and not all(_verified_page(root / path, digest) for path, digest in reuse.reused.items()):
+        for path in files.paths.values():
+            path.unlink(missing_ok=True)
+        files = _MessageFiles(scratch, snapshot)
+        reuse = ArchiveReuse("", {}, is_filtered)
+        rows = _collect_rows(db, allowed_chat_ids, files, reuse, progress)
+    if reuse:
+        new_hashes.update(reuse.reused)
+    (months_manifest, chat_stats, enriched_shas_by_kind, total_media_enriched_refs,
+     first_global_iso, last_global_iso) = rows
+    if progress:
+        progress("Preparing updated transcripts and chat indexes…")
+    for rel, path in files.paths.items():
+        write_if_changed(rel, path)
+    messages_indexed = sum(m["message_count"] for m in months_manifest)
+    total_media_refs = sum(st["media_count"] for st in chat_stats.values())
+    months_index_rows = [[entry[key] for key in MONTHS_INDEX_COLUMNS] for entry in months_manifest]
+    months_sorted = [entry["month"] for entry in months_manifest]
+    chats_index_rows: list[list[Any]] = []
+    chats_manifest: list[dict[str, Any]] = []
+
+    for st in sorted(chat_stats.values(), key=lambda s: (-s["message_count"], s["chat_name"].lower())):
+        cid = st["chat_id"]
+        c_months = sorted(st["months"])
+        monthly_paths: list[str] = []
+        for month_s in c_months:
+            rel = f"by-chat/{st['slug']}/{month_s}.csv"
+            monthly_paths.append(rel)
+
+        folder = f"Chats/{st['slug']}"
+        write_if_changed(f"{folder}/INDEX.md", md.chat_index(st["chat_name"], c_months, st["media_count"]))
+        chats_index_rows.append([
+            cid,
+            st["chat_name"],
+            st["chat_type"],
+            st["message_count"],
+            st["media_count"],
+            st["first_iso"],
+            st["last_iso"],
+            ";".join(c_months),
+            st["folder_path"],
+        ])
+        chats_manifest.append({
+            "chat_id": cid,
+            "jid": st["jid"],
+            "chat_name": st["chat_name"],
+            "chat_type": st["chat_type"],
+            "slug": st["slug"],
+            "folder_path": st["folder_path"],
+            "participants": sorted(st["participants"]),
+            "message_count": st["message_count"],
+            "media_count": st["media_count"],
+            "first_message_iso": st["first_iso"],
+            "last_message_iso": st["last_iso"],
+            "months": c_months,
+            "monthly_files": monthly_paths,
+            "markdown_index": f"{folder}/INDEX.md",
+            "markdown_files": [f"{folder}/{month}.md" for month in c_months],
+            "media_index": f"{folder}/Media.md" if st["media_count"] else "",
+        })
+
+    # 3. Write chats_index.csv and months_index.csv
+    write_if_changed("chats_index.csv", _render_csv(CHATS_INDEX_COLUMNS, chats_index_rows))
+    write_if_changed("months_index.csv", _render_csv(MONTHS_INDEX_COLUMNS, months_index_rows))
+
+    # Preserve a user's own Claude instructions on upgrade. Snapshots and ZIPs
+    # always start empty and receive only Vault's static instructions.
+    guide = root / "CLAUDE.md"
+    _check_target(guide)
+    if not guide.exists() or _file_digest(guide) == hashlib.sha256(md.CLAUDE_GUIDE.encode()).hexdigest():
+        write_if_changed("CLAUDE.md", md.CLAUDE_GUIDE)
+
+    # 4. Write index.json
+    # Repeated refreshes should not churn cloud indexes just because a
+    # different second elapsed. Preserve the timestamp of the last content change.
+    updated_at = time.time()
+    old_time = previous.get("updated_at")
+    if (not files_written and previous.get("filtered") == is_filtered
+            and isinstance(old_time, (int, float)) and 0 < old_time <= updated_at):
+        updated_at = old_time
+    updated_iso = datetime.fromtimestamp(updated_at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    index_doc = {
+        "schema_version": 1,
+        "markdown_version": 1,
+        "media_location": "../media" if snapshot is None else ("media" if snapshot.include_media else None),
+        "generated_by": "WhatsApp Vault",
+        "updated_at": updated_iso,
+        "sync_scope": "selected" if is_filtered else "all",
+        "totals": {
+            "chats": len(chat_stats),
+            "messages": messages_indexed,
+            "media_references": total_media_refs,
+            "media_enriched": total_media_enriched_refs,
+            "media_enrichments_by_kind": {
+                "voice": len(enriched_shas_by_kind["voice"]),
+                "image": len(enriched_shas_by_kind["image"]),
+                "document": len(enriched_shas_by_kind["document"]),
+            },
+            "months": len(months_sorted),
+        },
+        "date_span": {
+            "first_message_iso": first_global_iso,
+            "last_message_iso": last_global_iso,
+        },
+        "columns": MESSAGE_CSV_COLUMNS,
+        "months": months_manifest,
+        "chats": chats_manifest,
+    }
+    write_if_changed("index.json", json.dumps(index_doc, ensure_ascii=False, indent=2) + "\n")
+
+    write_if_changed("INDEX.md", md.archive_index(index_doc))
+
+    from .ai_skills import render_archive_skill_files
+
+    # Shared copies must work on other PCs and must not contain the producer's
+    # home directory or the temporary location of a ZIP snapshot.
+    skill_path = "." if (
+        portable or is_filtered or root != db.db_path.parent / "ai-archive"
+    ) else root
+    for skill_rel, skill_content in render_archive_skill_files(skill_path).items():
+        write_if_changed(skill_rel, skill_content)
+
+    # Publish data before indexes and mark an interrupted multi-file update
+    # explicitly. A later refresh must not trust a partially applied manifest.
+    receipts = reuse.receipts(new_hashes) if reuse else ""
+    stale, folders = _stale_files(root, new_hashes)
+    if files_written or stale:
+        _atomic_write_text(state_file, '{"complete":false}\n')
+        for number, (path, content) in enumerate(files_written.items(), 1):
+            if progress and (number == 1 or number % 100 == 0):
+                progress(f"Saving AI archive files: {number:,} of {len(files_written):,}…")
+            _atomic_write_text(path, content)
+        for path in stale:
+            path.unlink(missing_ok=True)
+        for folder in folders:
+            if not any(folder.iterdir()):
+                folder.rmdir()
+        previous = {}  # Replace the incomplete marker even for a repair with identical hashes.
+
+    # Persist incremental state
+    state_payload = {
+        "updated_at": updated_at,
+        "filtered": is_filtered,
+        "months_total": len(months_sorted),
+        "chats_total": len(chat_stats),
+        "messages_indexed": messages_indexed,
+        "file_hashes": new_hashes,
+    }
+    if state_payload != previous:
+        _atomic_write_text(state_file, json.dumps(state_payload, indent=2) + "\n")
+
+    if snapshot is None:
+        settings = {"last_ai_archive_ts": str(updated_at)}
+        if reuse and receipts != saved:
+            settings[key] = receipts
+        db.set_settings(settings)
+
+    return AIArchiveReport(
+        target_dir=str(root),
+        months_total=len(months_sorted),
+        months_reused=reuse.months_reused if reuse else 0,
+        messages_reused=reuse.messages_reused if reuse else 0,
+        chats_total=len(chat_stats),
+        messages_indexed=messages_indexed,
+        media_indexed=total_media_refs,
+        files_written=len(files_written),
+        files_unchanged=len(new_hashes) - len(files_written),
+        files_pruned=len(stale),
+        filtered=is_filtered,
+        media_enriched=total_media_enriched_refs,
+        updated_at=updated_at,
+    )
+
+
+def _copy_originals(db: VaultDB, root: Path, snapshot: _Snapshot) -> int:
+    """Verify exactly the bytes copied into the private, unpublished folder."""
+    total = sum(size for _, size in snapshot.originals.values())
+    if total > shutil.disk_usage(root).free:
+        raise ValueError(
+            f"Original attachments need {total:,} additional bytes. Free space or omit originals."
+        )
+    for sha, (rel, size) in snapshot.originals.items():
+        source = db.media_store.root / rel
+        target = root / "media" / rel
+        error = (
+            f"Attachment {sha[:12]} is missing or damaged. Run Integrity Check and "
+            "reimport the original or create the folder without original attachments."
+        )
+        if source.resolve() != source or not source.is_file() or source.stat().st_size != size:
+            raise ValueError(error)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        with source.open("rb") as reader, target.open("xb") as writer:
+            while chunk := reader.read(256 * 1024):
+                digest.update(chunk)
+                writer.write(chunk)
+        if digest.hexdigest() != sha or target.stat().st_size != size:
+            raise ValueError(error)
+    return total
+
+
+def create_ai_folder(
+    db: VaultDB, *, include_media: bool = False, expected_chat_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """Make a separate, movable folder. Never copy the live mirror, DB, or settings."""
+    scope = db.get_sync_filter()
+    ids = scope["effective_chat_ids"]
+    if scope["needs_review"] or not ids:
+        raise ValueError("Save a privacy selection with at least one chat before creating a folder.")
+    stale = "Privacy settings changed. Reload and review the saved selection before trying again."
+    if expected_chat_ids is not None and ids != expected_chat_ids:
+        raise RuntimeError(stale)
+    snapshot = _Snapshot(include_media, scope["mode"] == "selected")
+    parent = db.db_path.parent / "AI Folders"
+    _check_target(parent)
+    shared = db.get_setting("sync_folder", "").strip()
+    if shared:
+        # Never write private snapshots into a previously configured sync tree.
+        # Avoid opening the network drive just to create an offline copy.
+        shared_root = Path(os.path.abspath(shared))
+        if parent.is_relative_to(shared_root) or shared_root.is_relative_to(parent):
+            raise ValueError("Choose a shared folder outside the private AI Folders directory.")
+    parent.mkdir(mode=0o700, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    destination = parent / f"Vault-{stamp}-{uuid.uuid4().hex[:8]}"
+    # A single rename on the same volume publishes the complete copy. On error
+    # discard even a partially copied attachment and leave earlier exports intact.
+    with tempfile.TemporaryDirectory(dir=parent, prefix=".building-") as work:
+        root = Path(work) / "folder"
+        with tempfile.TemporaryDirectory(prefix="wavault-pages-") as scratch:
+            report = _build_archive(db, root, Path(scratch), True, True, ids, snapshot)
+        (root / ".ai-archive-state.json").unlink()
+        (root / "ChatGPT.md").write_text(md.CHATGPT_GUIDE, encoding="utf-8")
+        media_bytes = _copy_originals(db, root, snapshot)
+        if report.chats_total != len(ids) or scope != db.get_sync_filter():
+            raise RuntimeError(stale)
+        _check_target(parent)
+        root.rename(destination)
+    return {
+        "target_dir": str(destination),
+        "chats_total": report.chats_total,
+        "messages_indexed": report.messages_indexed,
+        "media_files": len(snapshot.originals),
+        "media_bytes": media_bytes,
+        "filtered": report.filtered,
+    }
+
+
+def get_ai_archive_status(db: VaultDB, local_target: Path) -> dict[str, Any]:
+    enabled = db.get_setting("ai_archive_enabled", "1") != "0"
+    last_ts_str = db.get_setting("last_ai_archive_ts", "")
+    last_ts = float(last_ts_str) if last_ts_str else None
+    sync_folder = db.get_setting("sync_folder", "").strip()
+    active_dir = (Path(sync_folder) / "ai-archive") if sync_folder else local_target
+    state_file = active_dir / ".ai-archive-state.json"
+    months_total = 0
+    chats_total = 0
+    messages_indexed = 0
+    # An offline or access-restricted share must not obscure local settings.
+    index_exists = False
+    interrupted = False
+    try:
+        index_exists = (active_dir / "INDEX.md").is_file()
+        st = json.loads(state_file.read_text(encoding="utf-8")) if state_file.is_file() else None
+        if isinstance(st, dict):
+            interrupted = st.get("complete") is False
+            months_total, chats_total, messages_indexed = (
+                int(st.get(k) or 0) for k in ("months_total", "chats_total", "messages_indexed")
+            )
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        pass
+    return {
+        "enabled": enabled,
+        "target_dir": str(active_dir),
+        "mirrored_to_sync_folder": bool(sync_folder),
+        "months_indexed": months_total,
+        "chats_indexed": chats_total,
+        "messages_indexed": messages_indexed,
+        "last_updated_ts": last_ts,
+        "index_exists": index_exists and not interrupted,
+        "refresh_interrupted": interrupted,
+    }

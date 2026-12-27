@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+dist/
+build/
+
+# Node (if any dev tools installed)
+node_modules/
+
+# Local user vault & staging data (never commit backups!)
+vault.db
+vault.db-wal
+vault.db-shm
+usb_staging/
+exports/
+ai-archive/
+*.exe
+*.pdb
+
+# OS
+.DS_Store
+Thumbs.db

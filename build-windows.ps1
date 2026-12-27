@@ -1,0 +1,29 @@
+# Compile launcher\WhatsAppVault.cs into a standalone windowless WhatsAppVault.exe
+# Uses Windows' built-in .NET Framework compiler (no Visual Studio or SDK required).
+
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Source = Join-Path $Root "launcher\WhatsAppVault.cs"
+$Output = Join-Path $Root "WhatsAppVault.exe"
+
+$CscCandidates = @(
+    "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+    "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+)
+
+$Csc = $CscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $Csc) {
+    throw "Could not locate .NET csc.exe on this Windows machine."
+}
+
+$IconPath = Join-Path $Root "installer\whatsapp-vault.ico"
+$CscArgs = @("/nologo", "/target:winexe", "/optimize+", "/out:$Output", "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll")
+if (Test-Path $IconPath) { $CscArgs += "/win32icon:$IconPath" }
+$CscArgs += $Source
+Write-Host "Building WhatsAppVault.exe with $Csc ..."
+& $Csc @CscArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "csc.exe failed with exit code $LASTEXITCODE"
+}
+
+Write-Host "Built $Output successfully."

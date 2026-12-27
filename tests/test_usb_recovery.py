@@ -1,0 +1,401 @@
+"""Synthetic USB transfers. No physical devices or live Apple services."""
+
+import asyncio
+import plistlib
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from whatsapp_vault import usb_sync as usb
+from whatsapp_vault.db import VaultDB
+
+
+@pytest.fixture
+def manager(tmp_path):
+    db = VaultDB(tmp_path / "vault.db")
+    try:
+        yield usb.USBSyncManager(db, tmp_path / "staging")
+    finally:
+        db.close()
+
+
+def stage(folder, name):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "Manifest.plist").write_bytes(plistlib.dumps({"Lockdown": {"UniqueDeviceID": name}}))
+    (folder / "ChatStorage.sqlite").write_bytes(name.encode())
+
+
+@pytest.fixture
+def phone(monkeypatch):
+    state = SimpleNamespace(udid="Z-PHONE", transfers=[], imports=[], error=None)
+
+    class Service:
+        def __init__(self, lockdown):
+            self.udid = lockdown.udid
+
+        async def backup(self, *, full, backup_directory, filter_callback, **kwargs):
+            state.transfers.append(full)
+            stage(Path(backup_directory) / self.udid, self.udid)
+            if state.error:
+                raise state.error
+
+    def import_file(db, path, **kwargs):
+        state.imports.append(path.read_text())
+        return usb.ImportReport(source="ios_usb")
+
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.lockdown", SimpleNamespace(
+        create_using_usbmux=lambda serial=None: SimpleNamespace(udid=state.udid)))
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.services.mobilebackup2",
+                        SimpleNamespace(Mobilebackup2Service=Service))
+    monkeypatch.setattr(usb, "is_pymobiledevice3_available", lambda: True)
+    monkeypatch.setattr(usb, "detect_usb_devices", lambda: {"devices": []})
+    monkeypatch.setattr(usb, "import_chatstorage_sqlite", import_file)
+    return state
+
+
+def run(manager, requested="", media=True):
+    directory = manager.staging_root / (requested or "default")
+    directory.mkdir(exist_ok=True)
+    manager._state = usb.USBJobState(status="running")
+    manager._run_worker(directory, requested, media, True, None)
+    return manager.get_state()
+
+
+@pytest.mark.parametrize("connection", ["USB", "Network", None])
+def test_saved_password_requires_physical_usb(manager, phone, monkeypatch, connection):
+    def connect(serial=None, connection_type=None):
+        assert serial == phone.udid and connection_type == "USB"
+        mux = SimpleNamespace(connection_type=connection)
+        return SimpleNamespace(udid=serial, service=SimpleNamespace(mux_device=mux))
+
+    monkeypatch.setattr(sys.modules["pymobiledevice3.lockdown"], "create_using_usbmux", connect)
+    manager.start_backup(udid=phone.udid, backup_password="synthetic", saved_usb=True)
+    manager._worker.join(5)
+    state = manager.get_state()
+    assert "synthetic" not in str(state)
+    if connection == "USB":
+        assert state["status"] == "completed" and phone.imports == [phone.udid]
+    else:
+        assert state["status"] == "error" and not phone.transfers
+
+
+def test_saved_password_no_cli_fallback(manager, phone, monkeypatch):
+    monkeypatch.setattr(manager, "_run_subprocess_fallback", lambda *a: pytest.fail("CLI fallback"))
+    manager.start_backup(udid=phone.udid, backup_password="synthetic", saved_usb=True)
+    manager._worker.join(5)
+    assert manager.get_state()["status"] == "error"
+    assert not phone.transfers
+
+
+def test_saved_password_waits_for_unlock_before_connecting(manager, phone, monkeypatch):
+    class PasswordRequiredError(Exception):
+        pass
+
+    waits = []
+
+    async def connect(serial=None, connection_type=None):
+        if not waits:
+            raise PasswordRequiredError()
+        mux = SimpleNamespace(connection_type=connection_type)
+        return SimpleNamespace(udid=serial, service=SimpleNamespace(mux_device=mux))
+
+    monkeypatch.setattr(manager, "_wait_for_unlock", lambda: waits.append(1))
+    monkeypatch.setattr(sys.modules["pymobiledevice3.lockdown"], "create_using_usbmux", connect)
+    manager.start_backup(udid=phone.udid, backup_password="synthetic", saved_usb=True)
+    manager._worker.join(5)
+    assert waits == [1] and phone.imports == [phone.udid]
+
+
+def test_auto_transfer_uses_connected_phone_only(manager, phone):
+    root = manager.staging_root / "default"
+    stage(root / "A-PHONE", "A-PHONE")
+    assert not usb.has_prior_backup(root, phone.udid)
+    result = run(manager)
+    assert result["status"] == "completed", result
+    assert phone.transfers == [True]
+    assert phone.imports == ["Z-PHONE"]
+    assert result["udid"] == "Z-PHONE"
+    assert run(manager)["status"] == "completed"
+    assert phone.transfers == [True, False]
+    assert phone.imports == ["Z-PHONE", "Z-PHONE"]
+    with pytest.raises(ValueError):
+        manager.import_staged_backup(path=str(root / "A-PHONE"), udid="Z-PHONE")
+    with pytest.raises(ValueError):
+        manager.import_staged_backup(path=str(root))
+    assert phone.imports == ["Z-PHONE", "Z-PHONE"]
+
+
+def test_reported_device_mismatch_stops_before_backup(manager, phone):
+    state = run(manager, "A-PHONE")
+    assert state["status"] == "error"
+    assert not phone.transfers and not phone.imports
+
+
+@pytest.mark.parametrize("invalid", ["..", "../phone", "C:\\phone", "/absolute", "a/b", "phone:abc"])
+def test_invalid_device_component_rejected_before_staging(manager, phone, invalid):
+    with pytest.raises(ValueError):
+        manager.start_backup(udid=invalid)
+    assert not list(manager.staging_root.iterdir())
+
+
+@pytest.mark.parametrize("error", [OSError("cable disconnected"), asyncio.CancelledError()])
+def test_interrupted_transfer_forces_next_pass_full_then_recovers(manager, phone, error):
+    assert run(manager)["status"] == "completed"
+    phone.error = error
+    assert run(manager)["status"] in ("error", "cancelled")
+    assert not manager.list_staged_backups()
+    assert phone.imports == ["Z-PHONE"]
+    phone.error = None
+    assert run(manager)["status"] == "completed"
+    assert run(manager)["status"] == "completed"
+    assert phone.transfers == [True, False, True, False]
+    assert len(manager.list_staged_backups()) == 1
+
+
+def test_enabling_media_after_database_only_requires_full_transfer(manager, phone):
+    for media in (False, False, True, True):
+        assert run(manager, media=media)["status"] == "completed"
+    assert phone.transfers == [True, False, True, False]
+
+
+def test_incomplete_snapshot_and_empty_payload_are_not_ready(manager):
+    root = manager.staging_root / "default"
+    folder = root / "A-PHONE"
+    stage(folder, "A-PHONE")
+    status = folder / "Status.plist"
+    for raw in (b"partial", b"<?xml version='1.0'?><plist>", plistlib.dumps({"SnapshotState": "uploading"})):
+        status.write_bytes(raw)
+        assert not usb.has_prior_backup(root, "A-PHONE")
+        assert manager.list_staged_backups() == []
+    status.write_bytes(plistlib.dumps({"SnapshotState": "finished"}))
+    assert usb.has_prior_backup(root, "A-PHONE")
+    (folder / "ChatStorage.sqlite").write_bytes(b"")
+    assert not usb.has_prior_backup(root, "A-PHONE")
+    assert manager.list_staged_backups() == []
+
+
+def test_cancel_does_not_allow_overlap_while_transfer_is_stopping(manager, phone, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    worker = []
+
+    def delayed(*args):
+        worker.append(threading.current_thread())
+        started.set()
+        assert release.wait(timeout=5)
+
+    monkeypatch.setattr(manager, "_run_direct_pymobiledevice3", delayed)
+    manager.start_backup(udid=phone.udid)
+    try:
+        assert started.wait(timeout=5)
+        manager.cancel()
+        with pytest.raises(RuntimeError):
+            manager.start_backup(udid=phone.udid)
+        with pytest.raises(RuntimeError):
+            manager.import_staged_backup(udid=phone.udid)
+    finally:
+        release.set()
+        worker[0].join(timeout=5)
+    assert manager.get_state()["status"] == "cancelled"
+    assert not phone.imports
+
+
+def test_unknown_auto_selection_with_two_phones_stops_before_any_transfer(manager, phone, monkeypatch):
+    monkeypatch.setattr(usb, "detect_usb_devices", lambda: {
+        "devices": [{"udid": phone.udid}, {"udid": "OTHER"}],
+    })
+    state = run(manager)
+    assert state["status"] == "error" and "Multiple iPhones" in state["message"]
+    assert not phone.transfers and not phone.imports
+    assert run(manager, phone.udid)["status"] == "completed"
+
+
+def test_cli_fallback_is_pinned_to_detected_device_and_retries_after_error(manager, phone, monkeypatch):
+    def unavailable(*args):
+        raise usb._DirectAPIUnavailable("synthetic fallback")
+
+    def cli(target, udid, include_media, full, pw):
+        assert udid == phone.udid
+        phone.transfers.append(full)
+        stage(target / udid, udid)
+        if phone.error:
+            raise phone.error
+
+    monkeypatch.setattr(manager, "_run_direct_pymobiledevice3", unavailable)
+    monkeypatch.setattr(manager, "_run_subprocess_fallback", cli)
+    assert run(manager)["status"] == "error"
+    assert phone.transfers == []
+    monkeypatch.setattr(usb, "detect_usb_devices", lambda: {"devices": [{"udid": phone.udid}]})
+    stage(manager.staging_root / "default" / "OTHER", "OTHER")
+    phone.error = OSError("interrupted")
+    assert run(manager)["status"] == "error"
+    assert [s["udid"] for s in manager.list_staged_backups()] == ["OTHER"]
+    phone.error = None
+    assert run(manager)["status"] == "completed"
+    assert run(manager)["status"] == "completed"
+    assert phone.transfers == [True, True, False]
+    assert phone.imports == [phone.udid, phone.udid]
+
+
+def test_finished_transfer_survives_import_failure(manager, phone, monkeypatch):
+    def failed(*args, **kwargs):
+        raise ValueError("Password required")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(usb, "import_chatstorage_sqlite", failed)
+        assert run(manager)["status"] == "error"
+    staged = manager.list_staged_backups()
+    assert len(staged) == 1
+    manager.import_staged_backup(path=staged[0]["path"], udid=phone.udid)
+    assert phone.imports == [phone.udid]
+    assert phone.transfers == [True]
+
+
+def test_flat_cli_backup_with_interrupted_writes_is_not_ready(manager, phone, monkeypatch):
+    def unavailable(*args):
+        raise usb._DirectAPIUnavailable("synthetic fallback")
+
+    def cli(target, udid, *args):
+        stage(target, udid)
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(manager, "_run_direct_pymobiledevice3", unavailable)
+    monkeypatch.setattr(manager, "_run_subprocess_fallback", cli)
+    assert run(manager, phone.udid)["status"] == "error"
+    assert not manager.list_staged_backups()
+    with pytest.raises(FileNotFoundError):
+        manager.import_staged_backup(path=str(manager.staging_root / phone.udid))
+    assert not phone.imports
+
+
+def test_transfer_cannot_fall_back_to_another_phone_with_no_matching_output(manager, phone, monkeypatch):
+    root = manager.staging_root / "default"
+    stage(root / "A-PHONE", "A-PHONE")
+    monkeypatch.setattr(manager, "_run_direct_pymobiledevice3", lambda *args: phone.udid)
+    assert run(manager)["status"] == "error"
+    assert not phone.imports
+
+
+def test_stale_metadata_in_selected_folder_blocks_incremental_and_import(manager, phone):
+    root = manager.staging_root / "default"
+    stage(root / phone.udid, "OTHER")
+    assert not usb.has_prior_backup(root, phone.udid)
+    with pytest.raises(ValueError, match="different iPhone"):
+        manager.import_staged_backup(path=str(root / phone.udid), udid=phone.udid)
+    assert not phone.imports
+
+
+def test_cancelled_before_cli_launch_never_starts_process(manager, phone, monkeypatch):
+    monkeypatch.setattr(usb, "pymobiledevice3_executable", lambda: "synthetic-cli")
+    monkeypatch.setattr(usb.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("Unexpected launch"))
+    manager._cancel_event.set()
+    with pytest.raises(asyncio.CancelledError):
+        manager._run_subprocess_fallback(manager.staging_root, phone.udid, True, True, None)
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_stale_metadata_cannot_hide_interruption(manager, phone, nested):
+    root = manager.staging_root / ("default" if nested else phone.udid)
+    folder = root / phone.udid if nested else root
+    stage(folder, "OTHER")
+    manager._begin_transfer(root, phone.udid, True, False)
+    assert manager.list_staged_backups() == []
+    with pytest.raises(FileNotFoundError):
+        manager.import_staged_backup(path=str(folder))
+    assert not phone.imports
+
+
+def test_connection_that_cannot_accept_or_confirm_device_id_is_rejected(manager, phone, monkeypatch):
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.lockdown", SimpleNamespace(
+        create_using_usbmux=lambda: SimpleNamespace(udid=None)))
+    state = run(manager, phone.udid)
+    assert state["status"] == "error" and "identify" in state["message"]
+    assert not phone.transfers and not phone.imports
+
+
+@pytest.mark.parametrize("explicit_first", [False, True])
+def test_reuse_same_phone_between_auto_and_explicit(manager, phone, explicit_first):
+    first, second = (phone.udid, "") if explicit_first else ("", phone.udid)
+    assert run(manager, first)["transfer_mode"] == "full"
+    result = run(manager, second)
+    assert result["transfer_mode"] == "incremental"
+    assert result["status"] == "completed" and result["backup_saved"]
+    assert phone.transfers == [True, False]
+    assert len(manager.list_staged_backups()) == 1
+
+
+def test_incompatible_media_baseline_is_not_reused(manager, phone):
+    assert run(manager, media=False)["status"] == "completed"
+    assert run(manager, phone.udid)["transfer_mode"] == "full"
+    assert run(manager)["transfer_mode"] == "incremental"
+    assert phone.transfers == [True, True, False]
+
+
+def test_encrypted_transfer_without_password_is_saved(manager, phone, monkeypatch):
+    def transfer(target, device, *args):
+        folder = target / device
+        stage(folder, device)
+        (folder / "Manifest.db").write_bytes(b"encrypted")
+        return device
+
+    monkeypatch.setattr(manager, "_run_direct_pymobiledevice3", transfer)
+    monkeypatch.setattr(usb, "is_ios_backup_encrypted", lambda folder: True)
+    state = run(manager, phone.udid)
+    assert (state["status"], state["phase"], state["percent"]) == ("completed", "awaiting_password", 100)
+    assert state["backup_saved"] and Path(state["ready_path"]).is_dir()
+    assert not phone.imports
+
+
+def test_device_link_reports_move_counts_and_preserves_callback(manager, tmp_path):
+    calls = []
+    states = []
+
+    async def move(message):
+        for src, dst in message[1].items():
+            dl.post_file_receive(dst, src)
+
+    def progress(*args):
+        manager._phase(*args)
+        states.append(manager.get_state())
+
+    def receive(dst, src):
+        calls.append((dst, src))
+
+    dl = SimpleNamespace(root_path=tmp_path, move_items=move, post_file_receive=receive, _dl_handlers={})
+    usb.attach_virtual_stubs_to_device_link(dl, "PHONE", {}, progress)
+    items = {f"PHONE/Snapshot/{i}": f"PHONE/{i}" for i in range(200)}
+    asyncio.run(dl._dl_handlers["DLMessageMoveItems"](["DLMessageMoveItems", items]))
+    assert len(calls) == 200 and dl.post_file_receive is receive
+    assert any(s["phase"] == "moving" and s["percent"] == 50 for s in states)
+    assert states[-1]["phase"] == "finalizing"
+
+
+def test_index_exchange_is_not_incoming_file_progress(manager, phone, monkeypatch):
+    observed = []
+
+    async def download(message):
+        observed.append(manager.get_state()["phase"])
+
+    dl = SimpleNamespace(root_path=manager.staging_root, download_files=download,
+                         _dl_handlers={"DLMessageDownloadFiles": download})
+    usb.attach_virtual_stubs_to_device_link(dl, phone.udid, {}, manager._phase)
+    asyncio.run(dl._dl_handlers["DLMessageDownloadFiles"](["DLMessageDownloadFiles", ["PHONE/Manifest.db"]]))
+    assert observed == ["sending_index"]
+    assert manager.get_state()["phase"] == "comparing"
+    assert manager.get_state()["activity_age"] < 5
+
+    class Service:
+        def __init__(self, lockdown):
+            pass
+
+        async def backup(self, *, backup_directory, progress_callback, filter_callback, **kwargs):
+            progress_callback(0)
+            assert manager.get_state()["phase"] == "waiting_device"
+            filter_callback(SimpleNamespace(file_name="item", device_name="item"))
+            assert manager.get_state()["phase"] == "streaming"
+            stage(Path(backup_directory) / phone.udid, phone.udid)
+
+    monkeypatch.setattr(sys.modules["pymobiledevice3.services.mobilebackup2"], "Mobilebackup2Service", Service)
+    assert run(manager)["status"] == "completed"

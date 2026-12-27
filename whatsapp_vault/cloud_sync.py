@@ -1,0 +1,641 @@
+"""Conflict-free Multi-PC Shared Folder Sync (Google Drive / OneDrive / Dropbox / NAS).
+
+Architecture:
+- Each PC keeps its live SQLite WAL database strictly local (never placed inside cloud sync!).
+- The shared folder contains immutable bundles, media blobs, and an optional AI archive:
+    <sync_folder>/bundles/<machine_id>-<utc_ts>-<short_uuid>.json.gz
+    <sync_folder>/media/<sha256[:2]>/<sha256>.<ext>
+    <sync_folder>/ai-archive/   (optional Markdown and CSV mirror)
+- Every file is written atomically (.tmp -> os.replace) so cloud clients never sync partial files
+  or produce conflicting database copies.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import re
+import stat
+import time
+import uuid
+import zlib
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Optional
+
+from .db import VaultDB, normalize_jid
+from .media import SHA256_RE, StoredMedia, guess_mime, open_media_stream, valid_media_path
+
+if TYPE_CHECKING:
+    from .ai_archive import AIArchiveReport
+
+BUNDLE_FILENAME_RE = re.compile(r"^[\w.-]+\.json\.gz$")
+
+
+@dataclass
+class CloudSyncReport:
+    sync_folder: str
+    machine_id: str
+    bundles_pulled: int = 0
+    messages_pulled: int = 0
+    media_pulled: int = 0
+    bundle_pushed: Optional[str] = None
+    messages_pushed: int = 0
+    media_pushed: int = 0
+    enrichments_pulled: int = 0
+    enrichments_pushed: int = 0
+    ai_archive_files_written: int = 0
+    synced_at: float = 0.0
+    bundles_pending: int = 0
+    messages_deferred: int = 0
+    ai_cleanup_pending: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "sync_folder": self.sync_folder,
+            "machine_id": self.machine_id,
+            "bundles_pulled": self.bundles_pulled,
+            "messages_pulled": self.messages_pulled,
+            "media_pulled": self.media_pulled,
+            "bundle_pushed": self.bundle_pushed,
+            "messages_pushed": self.messages_pushed,
+            "media_pushed": self.media_pushed,
+            "enrichments_pulled": self.enrichments_pulled,
+            "enrichments_pushed": self.enrichments_pushed,
+            "ai_archive_files_written": self.ai_archive_files_written,
+            "synced_at": self.synced_at,
+            "bundles_pending": self.bundles_pending,
+            "messages_deferred": self.messages_deferred,
+            "ai_cleanup_pending": self.ai_cleanup_pending,
+        }
+
+
+def _atomic_write_bundle(target: Path, document: dict[str, Any]) -> None:
+    """Stream directly to gzip instead of building extra copies of an entire archive in RAM."""
+    tmp = target.parent / f".{uuid.uuid4().hex}.tmp"
+    try:
+        with gzip.open(tmp, "xt", encoding="utf-8", compresslevel=6) as stream:
+            json.dump(document, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _check_media_reference(sha: str, rel: str) -> None:
+    """Only accept canonical, content-addressed paths, including on Windows."""
+    if not valid_media_path(sha, rel):
+        raise ValueError("Invalid sync media path")
+
+
+def _media_path(root: Path, sha: str, rel: str) -> Path:
+    _check_media_reference(sha, rel)
+    path = root / rel
+    if path.resolve() != path:
+        raise ValueError("Sync media path redirects outside its storage location")
+    return path
+
+
+def _matches_sha(path: Path, sha: str) -> bool:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest() == sha
+
+
+def _copy_verified_blob(src: Path, dst: Path, sha: str, *, outgoing: bool = False) -> bool:
+    """Return True after a verified copy, False if already present."""
+    if dst.is_file() and _matches_sha(dst, sha):
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.parent / f".{dst.name}.{uuid.uuid4().hex}.tmp"
+    try:
+        digest = hashlib.sha256()
+        # A shared .tmp file can already be visible to other computers.
+        # Never reopen the source between verification and publication.
+        source = open_media_stream(src, sha) if outgoing else src.open("rb")
+        with source as reader, tmp.open("xb") as writer:
+            while chunk := reader.read(1024 * 1024):
+                digest.update(chunk)
+                writer.write(chunk)
+        if digest.hexdigest() != sha:
+            raise ValueError("Incorrect SHA-256 for sync attachment")
+        os.replace(tmp, dst)
+        return True
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def validate_sync_folder(db: VaultDB, folder: Path) -> Path:
+    """Keep the shared mirror disjoint from private vault data, including through links."""
+    root = Path(folder).expanduser().resolve()
+    local = db.db_path.parent
+    protected = (db.media_store.root, (local / "usb_staging").resolve(), (local / "ai-archive").resolve(),
+                 (local / "AI Folders").resolve())
+    if local.is_relative_to(root) or any(
+        root.is_relative_to(path) or path.is_relative_to(root) for path in protected
+    ):
+        raise ValueError("Choose a dedicated sync folder separate from the vault and its private data.")
+    for name in ("bundles", "media", "ai-archive"):
+        child = root / name
+        if child.resolve() != child:
+            raise ValueError(f"The shared {name} directory must not redirect to another location.")
+    return root
+
+
+def ensure_sync_layout(sync_folder: Path) -> tuple[Path, Path]:
+    root = Path(sync_folder).expanduser().resolve()
+    bundles_dir = root / "bundles"
+    media_dir = root / "media"
+    bundles_dir.mkdir(parents=True, exist_ok=True)
+    media_dir.mkdir(parents=True, exist_ok=True)
+    return bundles_dir, media_dir
+
+
+def push_to_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
+    """Export locally unpushed allowed messages & media into one immutable .json.gz bundle.
+
+    Strictly enforces Work-Chats-Only allowlist: when sync_filter_mode == 'selected',
+    unselected/personal chats and their media NEVER leave this PC.
+    """
+    bundles_dir, remote_media_dir = ensure_sync_layout(validate_sync_folder(db, sync_folder))
+    machine_id = db.get_setting("machine_id", "pc")
+    allowed_ids = db.get_effective_sync_chat_ids()
+    payload = db.get_unpushed_payload(allowed_chat_ids=allowed_ids)
+    # A bundle is immutable. Keep messages with missing/corrupt media in the
+    # local queue until their blobs are available, without blocking other chats.
+    media_copied = 0
+    ready_shas = set()
+    for media in payload["media"]:
+        sha = media["sha256"]
+        rel = media["rel_path"]
+        try:
+            src = _media_path(db.media_store.root, sha, rel)
+            dst = _media_path(remote_media_dir, sha, rel)
+            if _copy_verified_blob(src, dst, sha, outgoing=True):
+                media_copied += 1
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError):
+            continue
+        ready_shas.add(sha)
+
+    deferred = 0
+    missing = {msg["media_sha256"] for msg in payload["messages"] if msg["media_sha256"]} - ready_shas
+    if missing:
+        ready = [
+            (mid, msg) for mid, msg in zip(payload["message_ids"], payload["messages"])
+            if msg["media_sha256"] not in missing
+        ]
+        deferred = len(payload["messages"]) - len(ready)
+        ready_jids = {msg["chat_jid"] for _, msg in ready}
+        payload["message_ids"] = [mid for mid, _ in ready]
+        payload["messages"] = [msg for _, msg in ready]
+        payload["chats"] = [ch for ch in payload["chats"] if ch["jid"] in ready_jids]
+        payload["media"] = [m for m in payload["media"] if m["sha256"] in ready_shas]
+
+    enrichments = db.get_unpushed_enrichments(
+        allowed_chat_ids=allowed_ids, extra_shas=ready_shas
+    )
+    if missing:
+        enrichments = [e for e in enrichments if e["sha256"] not in missing]
+
+    if not payload["messages"] and not enrichments:
+        return {
+            "bundle_id": None,
+            "messages_pushed": 0,
+            "media_pushed": 0,
+            "enrichments_pushed": 0,
+            "messages_deferred": deferred,
+        }
+
+    utc_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    prefix = re.sub(r"[^a-zA-Z0-9._-]", "", machine_id)[:64] or "pc"
+    bundle_id = f"{prefix}-{utc_stamp}-{uuid.uuid4().hex[:8]}"
+    bundle_doc = {
+        "schema_version": 1,
+        "bundle_id": bundle_id,
+        "machine_id": machine_id,
+        "sync_scope": "selected" if allowed_ids is not None else "all",
+        "created_at": time.time(),
+        "chats": payload["chats"],
+        "media": payload["media"],
+        "messages": payload["messages"],
+        "media_enrichments": enrichments,
+    }
+    target = bundles_dir / f"{bundle_id}.json.gz"
+    _atomic_write_bundle(target, bundle_doc)
+
+    db.record_bundle(
+        bundle_id=bundle_id,
+        machine_id=machine_id,
+        direction="pushed",
+        pushed_message_ids=payload["message_ids"],
+        pushed_messages=payload["messages"],
+        pushed_enrichments=enrichments,
+        chats_count=len(payload["chats"]),
+        messages_count=len(payload["messages"]),
+        media_count=len(payload["media"]),
+    )
+    return {
+        "bundle_id": bundle_id,
+        "messages_pushed": len(payload["messages"]),
+        "media_pushed": media_copied,
+        "enrichments_pushed": len(enrichments),
+        "messages_deferred": deferred,
+    }
+
+
+def _check_strings(row: dict[str, Any], *fields: str) -> None:
+    for field in fields:
+        value = row.get(field)
+        if value is not None:
+            if not isinstance(value, str):
+                raise ValueError(f"Invalid {field} in sync bundle")
+            value.encode("utf-8")  # reject lone surrogates before SQLite writes
+
+
+def _read_bundle(path: Path, bundle_id: str) -> dict[str, Any]:
+    """Validate external data before any row can change the local vault."""
+    if path.is_symlink():
+        raise ValueError("Sync bundle must be a regular file")
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        doc = json.load(f)
+    if not isinstance(doc, dict) or doc.get("schema_version", 1) != 1:
+        raise ValueError("Unsupported sync bundle")
+    if doc.get("bundle_id", bundle_id) != bundle_id:
+        raise ValueError("Bundle ID does not match filename")
+    _check_strings(doc, "machine_id")
+    for key in ("chats", "media", "messages", "media_enrichments"):
+        rows = doc.setdefault(key, [])
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError(f"Invalid {key} in sync bundle")
+    for chat in doc["chats"]:
+        _check_strings(chat, "jid", "title")
+        if not (chat.get("jid") or "").strip():
+            raise ValueError("Missing chat ID")
+    shas = set()
+    for media in doc["media"]:
+        _check_strings(media, "sha256", "original_name", "rel_path", "mime_type")
+        sha = media.get("sha256") or ""
+        _check_media_reference(sha, media.get("rel_path") or "")
+        shas.add(sha)
+    for msg in doc["messages"]:
+        _check_strings(
+            msg, "chat_jid", "chat_title", "external_id", "sender_jid", "sender_name",
+            "body", "message_type", "reply_to_external_id", "reply_preview",
+            "media_sha256", "media_caption", "source",
+        )
+        if not (msg.get("chat_jid") or "").strip():
+            raise ValueError("Missing message chat ID")
+        if msg.get("media_sha256") and msg["media_sha256"] not in shas:
+            raise ValueError("Missing attachment metadata")
+        if msg.get("reactions"):
+            reactions = msg["reactions"]
+            if not isinstance(reactions, list) or any(not isinstance(r, (dict, str)) for r in reactions):
+                raise ValueError("Invalid message reactions")
+            json.dumps(reactions, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        datetime.fromtimestamp(float(msg.get("timestamp")), tz=timezone.utc)
+    for enr in doc["media_enrichments"]:
+        _check_strings(enr, "sha256", "kind", "status", "summary", "transcript",
+                       "extracted_text", "provider", "model", "updated_at")
+        if not SHA256_RE.fullmatch(enr.get("sha256") or ""):
+            raise ValueError("Invalid enrichment ID")
+    return doc
+
+
+def _pull_media(db: VaultDB, remote_dir: Path, media: dict[str, Any]) -> bool:
+    """Verify or repair the path already registered here, even if the sender used a different extension."""
+    sha = media["sha256"]
+    remote = _media_path(remote_dir, sha, media["rel_path"])
+    existing = db.get_media(sha)
+    rel = existing["rel_path"] if existing else media["rel_path"]
+    local = _media_path(db.media_store.root, sha, rel)
+    copied = _copy_verified_blob(remote, local, sha)
+    if existing:
+        return copied
+    ext = local.suffix[1:]
+    name = Path((media.get("original_name") or "").replace("\\", "/")).name or local.name
+    return db.register_media(StoredMedia(
+        sha256=sha,
+        ext=ext,
+        mime_type=media.get("mime_type") or guess_mime(name, ext),
+        size_bytes=local.stat().st_size,
+        original_name=name,
+        rel_path=rel,
+        existed=not copied,
+    ))
+
+
+def _enrichment_order(item: dict[str, Any]) -> tuple[str, ...]:
+    # Vault timestamps are UTC ISO-8601. Stable ties keep both PCs converged
+    # when edits land in the same second or bundles arrive out of order.
+    fields = ("updated_at", "kind", "summary", "transcript", "extracted_text", "provider", "model")
+    return tuple(item.get(key) or "" for key in fields)
+
+
+def pull_from_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
+    """Merge readable data now and retry incomplete bundles on the next sync."""
+    bundles_dir, remote_media_dir = ensure_sync_layout(validate_sync_folder(db, sync_folder))
+    applied = db.get_applied_bundle_ids()
+    bundle_files = sorted(
+        p for p in bundles_dir.iterdir()
+        if p.is_file() and BUNDLE_FILENAME_RE.fullmatch(p.name)
+    )
+
+    bundles_pulled = bundles_pending = 0
+    messages_pulled = media_pulled = enrichments_pulled = 0
+    selected = db.get_setting("sync_filter_mode").strip().lower() != "all"
+
+    for bpath in bundle_files:
+        bundle_id = bpath.name[:-len(".json.gz")]
+        if bundle_id in applied:
+            continue
+        try:
+            doc = _read_bundle(bpath, bundle_id)
+        except (OSError, ValueError, TypeError, OverflowError, EOFError, RecursionError, zlib.error):
+            bundles_pending += 1
+            continue
+
+        remote_machine = doc.get("machine_id") or "remote"
+        chats = doc["chats"]
+        media_list = doc["media"]
+        messages = doc["messages"]
+
+        # Cloud providers can deliver the bundle before its attachments. Never
+        # drop a reference: the SHA is also part of the deduplication fingerprint.
+        missing = set()
+        for media in media_list:
+            try:
+                if _pull_media(db, remote_media_dir, media):
+                    media_pulled += 1
+            except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError):
+                missing.add(media["sha256"])
+
+        # Chat selection belongs to this PC. Even a remote title upgrade of
+        # a generic local name could accidentally match a work keyword.
+        local_titles = {}
+        inserted_here = 0
+        now = time.time()
+        with db.bulk_write():
+            for ch in chats:
+                jid = normalize_jid(ch["jid"])
+                existing = db.get_chat_by_jid(jid) if selected else None
+                if existing:
+                    local_titles[jid] = existing["title"]
+                    continue
+                db.upsert_chat(
+                    jid,
+                    title=ch.get("title") or "",
+                    is_group=bool(ch.get("is_group")),
+                    pinned=bool(ch.get("pinned")),
+                )
+                local_titles[jid] = ch.get("title") or ""
+
+            for msg in messages:
+                msha = msg.get("media_sha256") or None
+                if msha in missing:
+                    continue
+                jid = normalize_jid(msg["chat_jid"])
+                if jid not in local_titles:
+                    existing = db.get_chat_by_jid(jid) if selected else None
+                    local_titles[jid] = existing["title"] if existing else msg.get("chat_title") or ""
+                title = local_titles[jid]
+                res = db.insert_message(
+                    chat_jid=msg["chat_jid"],
+                    chat_title=title,
+                    is_group=msg.get("is_group"),
+                    external_id=msg.get("external_id"),
+                    sender_jid=msg.get("sender_jid") or "",
+                    sender_name=msg.get("sender_name") or "",
+                    from_me=bool(msg.get("from_me")),
+                    timestamp=float(msg.get("timestamp") or 0.0),
+                    body=msg.get("body") or "",
+                    message_type=msg.get("message_type") or "text",
+                    reply_to_external_id=msg.get("reply_to_external_id"),
+                    reply_preview=msg.get("reply_preview") or "",
+                    media_sha256=msha,
+                    media_caption=msg.get("media_caption") or "",
+                    reactions=msg.get("reactions") or [],
+                    source=msg.get("source") or "cloud_sync",
+                    sync_pushed_at=now,
+                    refresh_chat_stats=False,
+                )
+                if res.inserted:
+                    inserted_here += 1
+
+        messages_pulled += inserted_here
+        if missing:
+            bundles_pending += 1
+            continue
+
+        for enr in doc["media_enrichments"]:
+            esha = enr["sha256"]
+            if (enr.get("status") or "completed").lower() != "completed":
+                continue
+            existing = db.get_media_enrichment(esha)
+            if (existing and existing["status"] == "completed"
+                    and _enrichment_order(existing) >= _enrichment_order(enr)):
+                continue
+            db.upsert_media_enrichment(
+                esha,
+                kind=str(enr.get("kind") or ""),
+                status="completed",
+                summary=str(enr.get("summary") or ""),
+                transcript=str(enr.get("transcript") or ""),
+                extracted_text=str(enr.get("extracted_text") or ""),
+                provider=str(enr.get("provider") or "cloud_sync"),
+                model=str(enr.get("model") or ""),
+                updated_at=str(enr.get("updated_at") or "") or None,
+                error="",
+                sync_pushed_at=now,
+            )
+            enrichments_pulled += 1
+
+        db.record_bundle(
+            bundle_id=bundle_id,
+            machine_id=remote_machine,
+            direction="pulled",
+            chats_count=len(chats),
+            messages_count=len(messages),
+            media_count=len(media_list),
+        )
+        applied.add(bundle_id)
+        bundles_pulled += 1
+
+    if bundles_pulled or messages_pulled:
+        db.refresh_all_chat_stats()
+
+    return {
+        "bundles_pulled": bundles_pulled,
+        "bundles_pending": bundles_pending,
+        "messages_pulled": messages_pulled,
+        "media_pulled": media_pulled,
+        "enrichments_pulled": enrichments_pulled,
+    }
+
+
+def refresh_shared_archive(
+    db: VaultDB, sync_folder: Path, *, enabled: bool, full_rebuild: bool = False,
+) -> Optional[AIArchiveReport]:
+    """Apply the current scope, retaining a retry if a saved change cannot be mirrored."""
+    from .ai_archive import build_ai_archive
+
+    token = db.pending_archive_cleanup(sync_folder)
+    if not enabled and not token:
+        return None
+    try:
+        root = validate_sync_folder(db, sync_folder)
+        if not root.is_dir():
+            raise FileNotFoundError("The shared drive is unavailable.")
+        target = root / "ai-archive"
+        # Pausing automatic updates must not leave old personal CSVs exposed.
+        # Clear an existing mirror without publishing new rows or creating one.
+        report = None
+        refresh = enabled
+        if not enabled:
+            try:
+                if not stat.S_ISDIR(target.stat().st_mode):
+                    raise NotADirectoryError("The shared archive is not a directory.")
+                refresh = True
+            except FileNotFoundError:
+                # Distinguish an absent mirror from a drive that just disappeared.
+                root.stat()
+        if refresh:
+            report = build_ai_archive(
+                db, target, full_rebuild=full_rebuild,
+                allowed_chat_ids=db.get_effective_sync_chat_ids() if enabled else set(),
+            )
+        if token:
+            db.finish_archive_cleanup(sync_folder, token)
+        return report
+    except Exception:
+        if not token:
+            raise
+        # The selection was committed before this attempt. Report it as saved
+        # with pending cleanup, even if the drive vanished or a CSV is locked.
+        return None
+
+
+def sync_with_shared_folder(
+    db: VaultDB,
+    sync_folder: Path,
+    *,
+    refresh_ai_archive: bool = True,
+) -> CloudSyncReport:
+    """Perform a full conflict-free Pull + Push cycle with a shared folder."""
+    started = time.time()
+    sync_root = validate_sync_folder(db, sync_folder)
+
+    pulled = pull_from_shared_folder(db, sync_root)
+    pushed = push_to_shared_folder(db, sync_root)
+
+    ai_written = 0
+    mirror_enabled = refresh_ai_archive and db.get_setting("ai_archive_enabled", "1") != "0"
+    # The mirror is shared by all PCs. Rebuilding it from an incomplete pull
+    # can prune another PC's rows before their attachment files have arrived.
+    if not pulled["bundles_pending"]:
+        ai_rep = refresh_shared_archive(db, sync_root, enabled=mirror_enabled)
+        if ai_rep:
+            ai_written = ai_rep.files_written
+
+    now = time.time()
+    db.set_setting("last_cloud_sync_ts", str(now))
+
+    report = CloudSyncReport(
+        sync_folder=str(sync_root),
+        machine_id=db.get_setting("machine_id", "pc"),
+        bundles_pulled=pulled["bundles_pulled"],
+        bundles_pending=pulled["bundles_pending"],
+        messages_deferred=pushed["messages_deferred"],
+        messages_pulled=pulled["messages_pulled"],
+        media_pulled=pulled["media_pulled"],
+        bundle_pushed=pushed["bundle_id"],
+        messages_pushed=pushed["messages_pushed"],
+        media_pushed=pushed["media_pushed"],
+        enrichments_pulled=pulled.get("enrichments_pulled", 0),
+        enrichments_pushed=pushed.get("enrichments_pushed", 0),
+        ai_archive_files_written=ai_written,
+        ai_cleanup_pending=bool(db.pending_archive_cleanup(sync_root)),
+        synced_at=now,
+    )
+
+    detail = (
+        f"Pulled {report.bundles_pulled} bundle(s) ({report.messages_pulled} new msgs, "
+        f"{report.media_pulled} media); pushed {report.messages_pushed} msg(s) & "
+        f"{report.media_pushed} media."
+    )
+    partial = bool(report.bundles_pending or report.messages_deferred or report.ai_cleanup_pending)
+    if report.bundles_pending or report.messages_deferred:
+        detail += (
+            f" {report.bundles_pending} incoming bundle(s) incomplete or unreadable, "
+            f"{report.messages_deferred} outgoing message(s) awaiting valid media. Retry sync."
+        )
+    if mirror_enabled and report.bundles_pending:
+        detail += " Shared AI archive refresh deferred until all incoming bundles are readable."
+    if report.ai_cleanup_pending:
+        detail += " Shared archive cleanup pending. Previously included chats may still be readable. Retry sync."
+    db.record_sync_run(
+        source="cloud_sync",
+        status="partial" if partial else "completed",
+        started_at=started,
+        finished_at=now,
+        messages_added=report.messages_pulled,
+        media_added=report.media_pulled,
+        detail=detail,
+    )
+    return report
+
+
+def get_cloud_sync_status(db: VaultDB) -> dict[str, Any]:
+    """Return current Multi-PC Cloud Folder Sync status and pending counts."""
+    folder_str = db.get_setting("sync_folder", "").strip()
+    machine_id = db.get_setting("machine_id", "pc")
+    last_ts_str = db.get_setting("last_cloud_sync_ts", "")
+    last_ts = float(last_ts_str) if last_ts_str else None
+    stats = db.get_stats()
+    sync_filter = db.get_sync_filter()
+    allowed_ids = db.get_effective_sync_chat_ids()
+    unpushed_eligible = db.count_unpushed_messages(allowed_chat_ids=allowed_ids)
+
+    configured = bool(folder_str)
+    reachable = False
+    remote_bundles = 0
+    pending_remote_bundles = 0
+
+    if configured:
+        try:
+            root = validate_sync_folder(db, Path(folder_str))
+            bundles_dir = root / "bundles"
+            reachable = root.is_dir()
+            if bundles_dir.is_dir():
+                applied = db.get_applied_bundle_ids()
+                for p in bundles_dir.iterdir():
+                    if p.is_file() and BUNDLE_FILENAME_RE.fullmatch(p.name):
+                        remote_bundles += 1
+                        bid = p.name[:-len(".json.gz")]
+                        if bid not in applied:
+                            pending_remote_bundles += 1
+        except (OSError, ValueError, RuntimeError):
+            # A disconnected drive or invalid legacy setting should not
+            # prevent the local vault from opening.
+            reachable = False
+            remote_bundles = pending_remote_bundles = 0
+
+    return {
+        "configured": configured,
+        "ai_cleanup_pending": configured and bool(db.pending_archive_cleanup(Path(folder_str))),
+        "sync_folder": folder_str,
+        "reachable": reachable,
+        "machine_id": machine_id,
+        "last_sync_ts": last_ts,
+        "unpushed_messages": unpushed_eligible,
+        "applied_bundles": stats["applied_bundles"],
+        "remote_bundles": remote_bundles,
+        "pending_remote_bundles": pending_remote_bundles,
+        "sync_filter": sync_filter,
+    }
+
+
+push_delta = push_to_shared_folder

@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "whatsapp-vault"
+dynamic = ["version"]
+description = "Local WhatsApp backup app for Windows with filtered iPhone USB backups, selected chat sharing, multi-PC sync and offline Markdown and CSV archives."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+usb = ["pymobiledevice3>=4.0.0", "iphone-backup-decrypt>=0.12.0", "pywin32>=306; sys_platform == 'win32'"]
+dev = ["pytest>=8.0.0", "ruff>=0.6.0"]
+
+[project.scripts]
+whatsapp-vault = "whatsapp_vault.__main__:main"
+
+[tool.setuptools.dynamic]
+version = {file = "version.txt"}
+
+[tool.setuptools.packages.find]
+include = ["whatsapp_vault*"]
+
+[tool.setuptools.package-data]
+whatsapp_vault = ["web/*.html", "web/*.css", "web/*.js", "web/*.svg"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"
