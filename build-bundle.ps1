@@ -131,7 +131,7 @@ STEP 2 (Launch the App):
      shield icon in your system tray (right-click it anytime to Quit).
 
 STEP 3 (Keep Personal Chats Private — Work-Chats-Only Mode):
-  - Before syncing to a shared office Google Drive / OneDrive folder:
+  - Before syncing to a shared Google Drive, OneDrive or Dropbox folder:
     Open "AI & Sync" -> "Privacy"
     and choose "Selected Work Chats Only".
   - Check ONLY your work chats (or type work keywords like "Project, Ops, Client").
@@ -142,6 +142,25 @@ STEP 3 (Keep Personal Chats Private — Work-Chats-Only Mode):
   - Optional API processing sends enabled media to the configured provider.
   - Or when importing from an existing iTunes/Apple Devices backup folder,
     click "Preview & Pick Chats" to exclude personal chats before importing.
+
+QUICK BACKUP AND MEDIA BACKUP
+  - Open Backup and choose Quick Backup to save all messages and replies.
+    Automatic backups on USB connection also use this mode.
+  - Choose Media Backup separately for available photos, videos, voice
+    notes and files. Both modes keep the originals you already imported.
+  - Each mode has its own incremental history. The phone can still send
+    a full device backup over USB, especially on the first run.
+
+COMPACT TEXT ARCHIVE
+  - In AI & Sync, review Privacy and open Cloud Sync & Exports.
+  - Under Compact text archive, enter a new or empty folder inside
+    Google Drive, OneDrive, Dropbox or another synced location.
+  - Choose Save & Update. Vault updates changed CSVs and the index
+    after each import. Your desktop sync app uploads these files.
+    Do not use this same folder for multi-PC sync or another exporter.
+
+  - Ask any assistant with folder access to read AGENTS.md first.
+    CLAUDE.md points to that same guide. Existing guides are kept.
 
 SELECT CHATS ON THIS COMPUTER
   - In Backup, use Find Apple Backups to read a finished local backup with
@@ -169,8 +188,8 @@ SELECT CHATS ON THIS COMPUTER
 
 REVIEW CHATS WITH CHATGPT, CLAUDE, MUSE OR ANOTHER FILE READER
   - Open AI & Sync > AI Archive. The local archive includes all chats.
-  - To use Google Drive or OneDrive, review Privacy before setting up
-    a synced folder. Save the folder and choose Sync Now.
+  - For the full shared archive with media, review Privacy before
+    setting up multi-PC sync. Save the folder and choose Sync Now.
   - Give the assistant access to just the ai-archive folder. Use Copy
     review prompt or ask a question starting with INDEX.md. Your
     assistant may send data to its provider.

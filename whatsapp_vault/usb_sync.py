@@ -88,6 +88,7 @@ KNOWN_WHATSAPP_DB_FILE_IDS: frozenset[str] = frozenset(
     ]
 )
 _PICK_DIR = ".pick-chats"
+_QUICK_DIR = ".quick-backup"
 _DATABASE_PATHS = {
     *((domain, "ChatStorage.sqlite") for domain in WHATSAPP_IOS_DOMAINS),
     ("AppDomain-net.whatsapp.WhatsApp", "Documents/ChatStorage.sqlite"),  # legacy iOS
@@ -1362,7 +1363,7 @@ class USBJobState:
     kept_files: int = 0
     discarded_files: int = 0
     udid: str = ""
-    include_media: bool = True
+    include_media: bool = False
     incremental: bool = True
     transfer_mode: str = ""
     mode_confirmed: bool = False
@@ -1615,11 +1616,11 @@ class USBSyncManager:
         if _is_backup_root(root):
             _add_candidate(root)
             # Legacy CLI snapshots can occupy the staging root itself.
-            pick = root / _PICK_DIR
-            if pick.is_dir() and pick.resolve() == pick:
-                for child in pick.iterdir():
-                    if child.is_dir() and _is_backup_root(child):
-                        _add_candidate(child)
+            for parent in (root / _PICK_DIR, root / _QUICK_DIR):
+                if parent.is_dir() and parent.resolve() == parent:
+                    for child in parent.iterdir():
+                        if child.is_dir() and _is_backup_root(child):
+                            _add_candidate(child)
         else:
             try:
                 children = sorted(root.iterdir())
@@ -1667,6 +1668,7 @@ class USBSyncManager:
                 "device_name": device_name,
                 "path": str(bdir),
                 "pick_chats": pick,
+                "quick": bdir.is_relative_to(root / _QUICK_DIR),
                 "size_bytes": size_bytes,
                 "file_count": file_count,
                 "encrypted": encrypted,
@@ -1721,6 +1723,7 @@ class USBSyncManager:
 
             kind, src_path = find_staged_whatsapp_source(target_dir, (udid or "").strip())
             pick = bool(src_path and self.is_pick_chats_path(src_path))
+            text_only = pick or bool(src_path and src_path.is_relative_to(root / _QUICK_DIR))
             if pick:
                 folder = src_path if kind == "itunes_backup" else src_path.parent
                 if not self._pick_ready(folder, _read_backup_device_meta(folder)[0]):
@@ -1733,6 +1736,7 @@ class USBSyncManager:
             with self._lock:
                 self._state.backup_saved = bool(src_path)
                 self._state.pick_chats = pick
+                self._state.include_media = not text_only
             if kind == "itunes_backup" and src_path:
                 report = import_itunes_backup_folder(
                     self.db,
@@ -1740,17 +1744,17 @@ class USBSyncManager:
                     source="ios_usb",
                     include_jids=include_jids,
                     backup_password=pw_in_memory,
-                    whatsapp_text_only=pick,
+                    whatsapp_text_only=text_only,
                     progress_callback=self._import_progress,
                 )
             elif kind == "ios_sqlite" and src_path:
                 report = import_chatstorage_sqlite(
                     self.db,
                     src_path,
-                    media_root=None if pick else src_path.parent,
+                    media_root=None if text_only else src_path.parent,
                     source="ios_usb",
                     include_jids=include_jids,
-                    _whatsapp_text_only=pick,
+                    _whatsapp_text_only=text_only,
                     progress_callback=self._import_progress,
                 )
             else:
@@ -1937,7 +1941,7 @@ class USBSyncManager:
         self,
         *,
         udid: str = "",
-        include_media: bool = True,
+        include_media: bool = False,
         incremental: bool = True,
         backup_password: Optional[str] = None,
         pick_chats: bool = False,
@@ -1953,13 +1957,13 @@ class USBSyncManager:
                     "pymobiledevice3 is not installed. Run `pip install pymobiledevice3` to enable direct iPhone USB backup."
                 )
 
-            if pick_chats:
-                if ":" in os.environ.get("USBMUXD_SOCKET_ADDRESS", ""):
+            if pick_chats or not include_media:
+                if pick_chats and ":" in os.environ.get("USBMUXD_SOCKET_ADDRESS", ""):
                     raise ValueError("Use a local USB connection to the iPhone.")
                 include_media = False
-                target_dir = self.staging_root.resolve() / _PICK_DIR
+                target_dir = self.staging_root.resolve() / (_PICK_DIR if pick_chats else _QUICK_DIR)
                 if target_dir.resolve() != target_dir:
-                    raise ValueError("The chat selection directory must not redirect elsewhere.")
+                    raise ValueError("The text backup directory must not redirect elsewhere.")
                 if udid.strip():
                     _device_folder(target_dir, udid.strip())
             else:
@@ -2071,6 +2075,10 @@ class USBSyncManager:
 
     def _incremental_root(self, requested: Path, device: str, media: bool) -> Path:
         """Auto-connect and explicit selection historically used different parents."""
+        # A Quick Backup must never advance the media index. Otherwise the phone
+        # may skip attachments created while only messages were being collected.
+        if requested == self.staging_root.resolve() / _QUICK_DIR:
+            return requested
         candidates = []
         for name in dict.fromkeys((requested.name, device, "default")):
             try:
@@ -2239,7 +2247,7 @@ class USBSyncManager:
         def base_filter(backup_file: Any) -> bool:
             if selected_file_ids is not None:
                 return _matches_selected_media(backup_file, selected_file_ids)
-            if pick:
+            if pick or not include_media:
                 return _matches_pick_file(backup_file)
             return matches_whatsapp_backup_file(
                 backup_file,
@@ -2431,7 +2439,7 @@ class USBSyncManager:
                 nonlocal full, checkpoint_pending
                 pw_for_manifest = pw_in_memory or ""
                 check_phone()
-                if pick and not force_full and not device_dir.exists():
+                if (pick or not include_media) and not force_full and not device_dir.exists():
                     from .usb_baseline import prepare_baseline
 
                     if self._cancel_event.is_set():
@@ -2479,7 +2487,7 @@ class USBSyncManager:
                                     self._state.index_repair = True
                                 self._phase("indexing", "Restoring missing file sizes from the last backup…")
                             boot_cnt = bootstrap_virtual_stubs_from_manifest(
-                                device_dir, password=pw_for_manifest, chat_database_only=pick
+                                device_dir, password=pw_for_manifest, chat_database_only=pick or not include_media
                             )
                             if boot_cnt > 0:
                                 loaded = load_virtual_stubs(device_dir)
@@ -2555,7 +2563,7 @@ class USBSyncManager:
                                 not is_ios_backup_encrypted(device_dir) or pw_for_manifest
                             ):
                                 refreshed = bootstrap_virtual_stubs_from_manifest(
-                                    device_dir, password=pw_for_manifest, chat_database_only=pick
+                                    device_dir, password=pw_for_manifest, chat_database_only=pick or not include_media
                                 )
                                 if refreshed > 0:
                                     with self._lock:
@@ -2869,13 +2877,15 @@ class USBSyncManager:
                     src_path,
                     source="ios_usb",
                     backup_password=pw_in_memory,
+                    whatsapp_text_only=not include_media,
                     progress_callback=self._import_progress,
                 )
             elif kind == "ios_sqlite" and src_path:
                 report = import_chatstorage_sqlite(
                     self.db,
                     src_path,
-                    media_root=src_path.parent,
+                    media_root=src_path.parent if include_media else None,
+                    _whatsapp_text_only=not include_media,
                     source="ios_usb",
                     progress_callback=self._import_progress,
                 )
@@ -2903,6 +2913,11 @@ class USBSyncManager:
                 self._state.last_report = report.to_dict()
                 self._state.finished_at = time.time()
                 self._state.message = report.detail
+                if isinstance(self.last_import_hooks, dict):
+                    if self.last_import_hooks.get("compact_error"):
+                        self._state.message += " " + self.last_import_hooks["compact_error"]
+                    elif self.last_import_hooks.get("compact"):
+                        self._state.message += f" Compact archive updated ({self.last_import_hooks['compact']['written']} files written)."
                 self._append_log_unlocked(f"Completed: {report.detail}")
         except asyncio.CancelledError:
             stop_watcher.set()

@@ -14,6 +14,24 @@ WhatsApp Vault keeps a searchable copy of your iPhone WhatsApp history on your c
 
 Import, search, export, and verification work offline. **Shared folders and provider-based media processing are optional.** Your vault, USB staging folder, shared files, and exports can contain sensitive conversations in readable form. Protect them with operating-system permissions and disk encryption.
 
+## Back up messages and media separately
+
+Open **Backup → Quick Backup** to import messages and replies from all chats. This is also the mode for automatic imports when an iPhone connects, including existing automatic setups. Choose **Media Backup** separately to import messages and available attachments. Previously imported media and its message links stay in the local vault. Missing files can only be added while they are still available in a source backup.
+
+The two modes keep independent iPhone backup histories. Quick Backup can start from a copy of the chat database and Apple index in a finished backup. It never advances the media backup's index. Keep **Reuse the latest compatible backup** enabled. Apple can still require a full device transfer, especially on the first run. Filtering happens on the computer.
+
+## Keep a compact text archive in a synced folder
+
+1. Sign in to your desktop sync app. Review **AI & Sync → Privacy** to choose which chats the archive can contain.
+2. In **AI & Sync → Cloud Sync & Exports → Compact text archive**, paste a full path to a new or empty folder under Google Drive, OneDrive, Dropbox or another synced location. Choose **Save & Update**. Each vault needs its own folder. Existing exports and multi-PC sync should stay in separate folders.
+3. Open **WhatsApp Vault index.md** to find chats by file and date. The five CSV columns contain local time, chat, sender, message and reply context. Attachments use a `[media]` marker with available captions. Originals and media analysis stay out of this archive.
+
+Vault groups messages by chat and time, packs quiet past years together and splits busy months into parts up to 5 MB. It updates changed files after imports and Privacy changes. The desktop sync app handles uploading. If the drive goes offline, reconnect it and choose **Update Now**. **Disconnect** stops updates and leaves existing files in place. Earlier versions may remain available in your cloud provider's history.
+
+Vault adds **AGENTS.md** for any assistant and **CLAUDE.md** as a shortcut to the same instructions. If your assistant does not automatically load guides, ask it to read AGENTS.md first. Existing folders get missing guides on the next update. Vault preserves customized guides.
+
+This one-way text export is separate from **Multi-PC sync with media**. Leave multi-PC sync unconfigured for a text-only cloud folder. Keep a full backup if you need to restore attachments or the vault database.
+
 ## Pick several chats on your computer
 
 Open **Backup** to select chats and groups together without opening WhatsApp on your phone. The chat picker starts with text only. You can add specific kinds of attachments on the computer.
@@ -53,7 +71,7 @@ The USB estimate includes room for two copies of the requested attachments while
 ## Review chats with ChatGPT, Claude, Muse or another file reader
 
 1. Open **AI & Sync → AI Archive**. Keep **Auto-update on import & sync** enabled. Choose **Refresh Changes** to prepare the latest files now.
-2. For a cloud assistant, review **Privacy**, then choose **Set up Google Drive or OneDrive**. Enter the path of a dedicated folder on your synced drive, click **Save Folder**, then **Sync Now**. The shared archive follows your saved selection. The local archive includes every chat.
+2. For the full shared archive, review **Privacy**, then choose **Multi-PC sync**. Enter the path of a dedicated folder on your synced drive, click **Save Folder**, then **Sync Now**. The shared archive follows your saved selection. The local archive includes every chat.
 3. Give your assistant read access to just the `ai-archive` subfolder using its own file or drive controls. Pasting a path alone does not grant access. Your assistant may send files to its provider. If it supports only uploads, attach the needed files again after changes.
 4. Use **Copy review prompt** to ask for decisions, commitments, deadlines and unanswered questions across seven days, with citations. Or ask your own question starting with `INDEX.md`. Its recent conversations section links to the latest monthly page for each of the twelve most recently active chats. The full directory follows.
 5. For complete coverage, have the assistant search the relevant monthly CSVs across all chats and verify context in the chat Markdown. They contain the same messages. Run **AI Media Reader** to include available transcripts and extracted text. Original files are in the adjacent media directory, which may contain other conversations.
@@ -102,7 +120,7 @@ If reading the source fails, the existing archive stays in place. During publica
 - **Sync & Pick Chats** protects an existing completed picker backup. Vault updates a separate copy, checks the new snapshot and switches folders after validation. Allow temporary space for another copy of the WhatsApp database, Apple file index and backup metadata. An active transaction log or encrypted backup may need additional space for validation. Vault checks space for the copy before transfer. Leave the staging folder in place and keep it private.
 - If a refresh stops, choose **Preview Previous Backup Offline** to select chats from the last successful copy. Check its date. To get newer messages, reconnect the same phone and choose **Retry Sync & Pick Chats**. Vault can request changes from that previous snapshot. Apple decides how much data to send. If the app closed during the folder switch, reopen it to recover the last complete copy.
 - For an encrypted refresh, choose **Detect iPhone** and enter the optional backup password for that phone to check the database and its transaction log before replacement. Without a password, Vault can check device identity, file layout and the transfer, but it cannot verify the encrypted contents. You can still enter the password later to pick chats.
-- **First or standard USB transfers** have different recovery behavior. If the first chat picker transfer stops before a usable backup exists, reconnect and run **Sync & Pick Chats** again. For **iPhone USB Backup**, leave **Reuse the latest compatible backup for this iPhone when available** enabled. Vault checks both automatic and manually selected device folders. A saved backup can reach 100% before import. If prompted, enter the saved backup password and choose **Import Ready Backup Now (No USB Needed)**. An incomplete transfer or re-enabling media after a database-only transfer can require another full transfer.
+- **First or standard USB transfers** have different recovery behavior. If the first chat picker transfer stops before a usable backup exists, reconnect and run **Sync & Pick Chats** again. For **iPhone USB Backup**, leave **Reuse the latest compatible backup for this iPhone when available** enabled. Vault checks both automatic and manually selected device folders. A saved backup can reach 100% before import. If prompted, enter the saved backup password and choose **Import Ready Backup Now (No USB Needed)**. An interrupted transfer or a missing compatible media backup can require a full transfer.
 - If a standard transfer finished but import failed, for example because a password was missing, choose the downloaded backup under **Backup**, enter the correct password and retry without USB. Use **Preview & Pick Chats** to limit the import. Once merging starts, let it finish. A temporary second transfer for selected attachments must be repeated if it fails.
 
 ## Check a backup
@@ -178,7 +196,7 @@ After the first index exchange, the iPhone can take several minutes to report ch
 - Validates `Host` and `Origin`/`Referer` headers on mutating endpoints and sends a strict `Content-Security-Policy`.
 - Enter your encrypted backup password before starting USB backup for automatic import. Vault uses it for one job by default. **Remember for this iPhone until this window closes** keeps the password in memory for this window only.
 - To keep a password across restarts, select an encrypted backup or use **Detect iPhone**. Under **iPhone USB Backup**, check the phone ID, enter the USB backup password and choose **Save password in Windows**. Windows Credential Manager stores it for your Windows account on this PC. Other programs running as you may be able to access it. The saved password is for standard USB jobs on that phone only. It is excluded from Vault settings, exports and shared folders.
-- To run hands-free, set **Include Media** and enable **Back up and import all chats when I connect this iPhone by USB**. This also runs when the phone is already connected. Vault requests incremental backup, imports all chats, then runs the existing archive and shared-folder settings. The phone may still need you to unlock it or approve a prompt. Close the window to leave Vault running in the Windows tray. After quitting from the tray or restarting Windows, launch Vault again to resume detection. Turn the option off to pause, or choose **Forget password** to stop detection and remove the saved credential. Forget it before uninstalling if you want the credential removed.
+- To run hands-free, enable **Run Quick Backup for all chats when I connect this iPhone by USB**. This also runs when the phone is already connected. Vault requests incremental backup, imports all chats, then runs the existing archive and shared-folder settings. The phone may still need you to unlock it or approve a prompt. Close the window to leave Vault running in the Windows tray. After quitting from the tray or restarting Windows, launch Vault again to resume detection. Turn the option off to pause, or choose **Forget password** to stop detection and remove the saved credential. Forget it before uninstalling if you want the credential removed.
 
 ## Running Tests
 ```bash

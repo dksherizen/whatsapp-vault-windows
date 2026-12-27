@@ -65,7 +65,7 @@
       <div class="sidebar-foot">
         <button id="update-open" class="theme-btn" type="button">Check for updates</button>
         <button id="theme-toggle" class="theme-btn" type="button">Dark mode</button>
-        <div class="foot-meta" id="sidebar-version">Offline · v1.10.6</div>
+        <div class="foot-meta" id="sidebar-version">Offline · v1.11.1</div>
       </div>
     </aside>
 
@@ -284,22 +284,23 @@
           <header class="page-header">
             <div>
               <h1>Backup</h1>
-              <p class="subtitle">Choose chats from your iPhone or an existing backup on this PC.</p>
+              <p class="subtitle">Back up all chats over USB or choose individual conversations below.</p>
             </div>
           </header>
 
-          <article class="card card-accent pick-chats" aria-labelledby="pick-heading">
+          <!-- Device-wide backup stream -->
+          <article class="card card-accent">
             <div class="card-head">
               <div>
-                <div class="staged-title-row">
-                  <h2 id="pick-heading">Choose chats on this computer</h2>
-                  <span class="badge badge-safe">Text by default</span>
-                </div>
-                <p class="card-desc">Pick WhatsApp chats and groups from one searchable list. Nothing is imported until you choose chats and confirm.</p>
+                <h2>iPhone USB Backup</h2>
+                <p class="card-desc">Quick Backup saves messages and replies. Media Backup also collects available attachments. Each keeps its own history. Both leave previously saved media in your vault.</p>
+                <p class="muted-text">iOS can still send a device-wide backup over USB. Vault filters files on this PC and keeps the backup index. Media Backup may also keep contact databases.</p>
               </div>
-              <button id="pick-usb-start" class="btn btn-primary" type="button" aria-describedby="pick-disclosure">Sync &amp; Pick Chats</button>
+              <div class="head-inline-actions">
+                <span class="badge" id="usb-phase-badge">Idle</span>
+              </div>
             </div>
-            <p class="calm-note" id="pick-disclosure">The first transfer can send a full Apple backup over USB. Vault keeps the WhatsApp database, including unselected chats, and essential metadata. It skips media and the iPhone address book. Refreshes request changes when possible and need temporary space for a copy of the database and Apple backup index. To add attachments, choose a local backup of this iPhone or confirm a second full USB transfer.</p>
+
             <div class="pick-device">
               <button id="usb-detect-btn" class="btn btn-secondary btn-sm" type="button">Detect iPhone</button>
               <div id="usb-devices-box" class="muted-text" role="status">Connect by USB, unlock your iPhone and tap Trust if asked. To verify an encrypted refresh, choose Detect iPhone first.</div>
@@ -308,6 +309,99 @@
               <span>iPhone for USB transfers</span>
               <select id="usb-device-select" class="input" aria-describedby="usb-devices-box"></select>
             </label>
+            <button id="show-usb-password" type="button" class="btn btn-secondary btn-sm hidden">Enter password to back up and import automatically</button>
+            <label id="usb-password-wrap" class="field">
+              <span>USB backup password for automatic import</span>
+              <input id="usb-password" class="input" type="password" autocomplete="off" placeholder="Enter once before starting. Leave blank for an unencrypted backup.">
+            </label>
+
+            <div class="toggle-row">
+              <label class="inline-check">
+                <input id="usb-remember" type="checkbox" autocomplete="off">
+                <span>Remember for this iPhone until this window closes</span>
+              </label>
+            </div>
+            <p class="muted-text" id="usb-auto-note" role="status">Enter the password before starting to import automatically. Vault keeps it in memory only.</p>
+            <div class="card-actions">
+              <button id="usb-start-btn" class="btn btn-primary" type="button">Quick Backup</button>
+              <button id="usb-media-btn" class="btn btn-secondary" type="button">Media Backup</button>
+            </div>
+            <div id="usb-windows" class="quiet-details hidden">
+              <strong>Automatic backup on this PC</strong>
+              <p class="muted-text" id="usb-windows-device"></p>
+              <div class="toggle-row">
+                <button id="usb-save-password" class="btn btn-secondary btn-sm" type="button">Save password in Windows</button>
+                <button id="usb-forget-password" class="btn btn-secondary btn-sm hidden" type="button">Forget password</button>
+              </div>
+              <p class="muted-text">Windows Credential Manager keeps the password for your Windows account on this PC. Apps running as you may be able to use it.</p>
+              <label class="inline-check">
+                <input type="checkbox" autocomplete="off" id="usb-on-connect">
+                <span>Run Quick Backup for all chats when I connect this iPhone by USB</span>
+              </label>
+              <p class="muted-text" id="usb-auto-scope"></p>
+              <p class="muted-text" id="usb-windows-status" role="status"></p>
+            </div>
+            <div class="toggle-row">
+              <label class="inline-check">
+                <input id="usb-incremental" type="checkbox" checked>
+                <span>Reuse the latest compatible backup for this iPhone when available</span>
+              </label>
+            </div>
+
+            <details class="quiet-details">
+              <summary>Advanced (Device UDID)</summary>
+              <div class="quiet-details-body">
+                <label class="field">
+                  <span>Device UDID (optional when only one iPhone is connected)</span>
+                  <input id="usb-udid" class="input" type="text" placeholder="Enter a device UDID" autocomplete="off" spellcheck="false">
+                </label>
+              </div>
+            </details>
+
+            <div id="backup-usb-progress" class="usb-progress-slot">
+              <div class="progress-panel" id="usb-progress-panel">
+                <div class="usb-step-row">
+                  <strong id="usb-step" class="hidden"></strong>
+                  <button type="button" id="usb-copy-log" class="btn btn-secondary btn-sm hidden"
+                    title="Copy timings and counts without chat text, names, file paths, device IDs or passwords">Copy log</button>
+                </div>
+                <textarea id="usb-copy-manual" class="hidden" aria-label="Backup log for manual copying" rows="6" readonly></textarea>
+                <div class="progress-head">
+                  <span id="usb-progress-msg" role="status">Ready for USB backup.</span>
+                  <div class="progress-head-right">
+                    <span class="elapsed-pill" id="usb-elapsed">00:00</span>
+                    <strong id="usb-progress-pct">0%</strong>
+                  </div>
+                </div>
+                <div class="progress-track" role="progressbar" aria-label="Current backup step" id="usb-track">
+                  <div id="usb-progress-bar" class="progress-fill" style="width: 0%"></div>
+                </div>
+                <div class="progress-metrics">
+                  <span>Kept: <strong id="usb-kept-mb">0 B</strong> (<span id="usb-kept-files">0</span> files)</span>
+                  <span>Files discarded: <strong id="usb-discarded-files">0</strong></span>
+                </div>
+                <details class="quiet-details" id="usb-log-details">
+                  <summary>Live Transfer Log <span class="muted-text" id="usb-log-hint"></span></summary>
+                  <pre id="usb-live-log" class="usb-live-log">Waiting to start USB backup…</pre>
+                </details>
+              </div>
+              <button id="usb-cancel-btn" class="btn btn-ghost hidden" type="button">Cancel USB Transfer</button>
+            </div>
+
+          </article>
+
+          <article class="card pick-chats" aria-labelledby="pick-heading">
+            <div class="card-head">
+              <div>
+                <div class="staged-title-row">
+                  <h2 id="pick-heading">Choose chats on this computer</h2>
+                  <span class="badge badge-safe">Text by default</span>
+                </div>
+                <p class="card-desc">Pick WhatsApp chats and groups from one searchable list. Nothing is imported until you choose chats and confirm.</p>
+              </div>
+              <button id="pick-usb-start" class="btn btn-secondary" type="button" aria-describedby="pick-disclosure">Sync &amp; Pick Chats</button>
+            </div>
+            <p class="calm-note" id="pick-disclosure">The first transfer can send a full Apple backup over USB. Vault keeps the WhatsApp database, including unselected chats, and essential metadata. It skips media and the iPhone address book. Refreshes request changes when possible and need temporary space for a copy of the database and Apple backup index. To add attachments, choose a local backup of this iPhone or confirm a second full USB transfer.</p>
             <button id="show-refresh-password" type="button" class="btn btn-secondary btn-sm hidden">Verify with password before replacing backup</button>
             <label id="pick-refresh-field" class="field hidden">
               <span>Backup password for <bdi id="pick-refresh-device"></bdi> (optional · RAM only)</span>
@@ -433,102 +527,6 @@
             </div>
             <div id="staged-usb-progress" class="usb-progress-slot"></div>
             <div id="staged-import-result" class="result-note hidden" role="status" aria-atomic="true"></div>
-          </article>
-
-          <!-- Device-wide backup stream -->
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h2>iPhone USB Backup</h2>
-                <p class="card-desc">iOS sends a device-wide backup over USB, including data from other apps. Vault filters the files on this PC and may keep contact databases and backup metadata alongside WhatsApp data.</p>
-              </div>
-              <div class="head-inline-actions">
-                <span class="badge" id="usb-phase-badge">Idle</span>
-              </div>
-            </div>
-
-            <button id="show-usb-password" type="button" class="btn btn-secondary btn-sm hidden">Enter password to back up and import automatically</button>
-            <label id="usb-password-wrap" class="field">
-              <span>USB backup password for automatic import</span>
-              <input id="usb-password" class="input" type="password" autocomplete="off" placeholder="Enter once before starting. Leave blank for an unencrypted backup.">
-            </label>
-
-            <div class="toggle-row">
-              <label class="inline-check">
-                <input id="usb-remember" type="checkbox" autocomplete="off">
-                <span>Remember for this iPhone until this window closes</span>
-              </label>
-            </div>
-            <p class="muted-text" id="usb-auto-note" role="status">Enter the password before starting to import automatically. Vault keeps it in memory only.</p>
-            <div id="usb-windows" class="quiet-details hidden">
-              <strong>Automatic backup on this PC</strong>
-              <p class="muted-text" id="usb-windows-device"></p>
-              <div class="toggle-row">
-                <button id="usb-save-password" class="btn btn-secondary btn-sm" type="button">Save password in Windows</button>
-                <button id="usb-forget-password" class="btn btn-secondary btn-sm hidden" type="button">Forget password</button>
-              </div>
-              <p class="muted-text">Windows Credential Manager keeps the password for your Windows account on this PC. Apps running as you may be able to use it.</p>
-              <label class="inline-check">
-                <input type="checkbox" autocomplete="off" id="usb-on-connect">
-                <span>Back up and import all chats when I connect this iPhone by USB</span>
-              </label>
-              <p class="muted-text" id="usb-auto-scope"></p>
-              <p class="muted-text" id="usb-windows-status" role="status"></p>
-            </div>
-            <div class="toggle-row">
-              <label class="inline-check">
-                <input id="usb-include-media" type="checkbox" checked>
-                <span>Include Media</span>
-              </label>
-              <label class="inline-check">
-                <input id="usb-incremental" type="checkbox" checked>
-                <span>Reuse the latest compatible backup for this iPhone when available</span>
-              </label>
-            </div>
-
-            <details class="quiet-details">
-              <summary>Advanced (Device UDID)</summary>
-              <div class="quiet-details-body">
-                <label class="field">
-                  <span>Device UDID (optional when only one iPhone is connected)</span>
-                  <input id="usb-udid" class="input" type="text" placeholder="Enter a device UDID" autocomplete="off" spellcheck="false">
-                </label>
-              </div>
-            </details>
-
-            <div id="backup-usb-progress" class="usb-progress-slot">
-              <div class="progress-panel" id="usb-progress-panel">
-                <div class="usb-step-row">
-                  <strong id="usb-step" class="hidden"></strong>
-                  <button type="button" id="usb-copy-log" class="btn btn-secondary btn-sm hidden"
-                    title="Copy timings and counts without chat text, names, file paths, device IDs or passwords">Copy log</button>
-                </div>
-                <textarea id="usb-copy-manual" class="hidden" aria-label="Backup log for manual copying" rows="6" readonly></textarea>
-                <div class="progress-head">
-                  <span id="usb-progress-msg" role="status">Ready for USB backup.</span>
-                  <div class="progress-head-right">
-                    <span class="elapsed-pill" id="usb-elapsed">00:00</span>
-                    <strong id="usb-progress-pct">0%</strong>
-                  </div>
-                </div>
-                <div class="progress-track" role="progressbar" aria-label="Current backup step" id="usb-track">
-                  <div id="usb-progress-bar" class="progress-fill" style="width: 0%"></div>
-                </div>
-                <div class="progress-metrics">
-                  <span>Kept: <strong id="usb-kept-mb">0 B</strong> (<span id="usb-kept-files">0</span> files)</span>
-                  <span>Files discarded: <strong id="usb-discarded-files">0</strong></span>
-                </div>
-                <details class="quiet-details" id="usb-log-details">
-                  <summary>Live Transfer Log <span class="muted-text" id="usb-log-hint"></span></summary>
-                  <pre id="usb-live-log" class="usb-live-log">Waiting to start USB backup…</pre>
-                </details>
-              </div>
-              <button id="usb-cancel-btn" class="btn btn-ghost hidden" type="button">Cancel USB Transfer</button>
-            </div>
-
-            <div class="card-actions">
-              <button id="usb-start-btn" class="btn btn-secondary" type="button">Start iPhone USB Backup</button>
-            </div>
           </article>
 
           <!-- Collapsed secondary importers -->
@@ -689,7 +687,8 @@
               </div>
 
               <div class="card-actions">
-                <button type="button" id="ai-cloud" class="btn btn-secondary btn-sm">Set up Google Drive or OneDrive</button>
+                <button type="button" id="ai-compact" class="btn btn-secondary btn-sm">Compact text archive</button>
+                <button type="button" id="ai-cloud" class="btn btn-secondary btn-sm">Multi-PC sync</button>
                 <button type="button" id="ai-privacy" class="btn btn-ghost btn-sm">Review privacy</button>
               </div>
               <div class="inline-metrics">
@@ -824,7 +823,7 @@
               <div class="card-head">
                 <div>
                   <h2>Work-Chats-Only Privacy</h2>
-                  <p class="card-desc">Choose which chats sync to the shared AI archive and appear in selected exports.</p>
+                  <p class="card-desc">Choose which chats go to the compact text archive, multi-PC sync and selected exports.</p>
                 </div>
                 <span class="badge badge-safe" id="scope-privacy-badge">All Chats</span>
               </div>
@@ -865,10 +864,32 @@
 
           <!-- ── SUB-TAB 3: CLOUD SYNC & EXPORTS ── -->
           <div id="subtab-sync" class="subtab-panel">
+            <article class="card" id="compact-card">
+              <div class="card-head">
+                <div>
+                  <h2>Compact text archive</h2>
+                  <p class="card-desc">Save messages, captions and replies as CSVs with a single index. Attachments appear as [media]. After each import, Vault updates only changed files. Ask any assistant with folder access to read AGENTS.md first. CLAUDE.md points to the same guide.</p>
+                </div>
+                <span id="compact-badge" class="badge">Off</span>
+              </div>
+              <p class="calm-note" id="compact-scope"></p>
+              <label class="field">
+                <span>Archive folder on this computer</span>
+                <input id="compact-path" class="input" type="text" placeholder="G:\My Drive\WhatsApp Vault" autocomplete="off">
+              </label>
+              <p class="muted-text" id="compact-hint">Paste the full path to a new or empty folder in Google Drive, OneDrive, Dropbox or another synced location. Your desktop sync app handles uploads. Anyone with folder access can read these messages.</p>
+              <div class="card-actions">
+                <button id="compact-save" class="btn btn-primary btn-sm" type="button">Save &amp; Update</button>
+                <button id="compact-open" data-open-folder="compact_archive" class="btn btn-secondary btn-sm hidden" type="button">Open Folder</button>
+                <button id="compact-privacy" class="btn btn-ghost btn-sm" type="button">Review privacy</button>
+                <button id="compact-disconnect" class="btn btn-ghost btn-sm hidden" type="button">Disconnect</button>
+              </div>
+              <p id="compact-result" role="status" aria-live="polite" class="muted-text"></p>
+            </article>
             <article class="card">
               <div class="card-head">
                 <div>
-                  <h2>Google Drive, OneDrive or shared folder</h2>
+                  <h2>Multi-PC sync with media</h2>
                   <p class="card-desc">Choose a dedicated folder inside your synced drive. Save it, then choose Sync Now. Give your assistant access to the ai-archive subfolder. The parent folder also contains sync data and media.</p>
                 </div>
                 <span class="badge" id="sync-status-badge">Not Configured</span>

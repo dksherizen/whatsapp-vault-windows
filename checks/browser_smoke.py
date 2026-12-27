@@ -192,6 +192,7 @@ def check_usb_picker(page):
     with page.expect_request("**/api/usb/start") as request:
         start.click()
     assert request.value.post_data_json["udid"] == phones[1]["udid"]
+    assert request.value.post_data_json["include_media"] is False
     page.click("summary:has-text('Advanced (Device UDID)')")
     advanced.fill("")
     expect(start).to_be_disabled()
@@ -234,7 +235,31 @@ def check_usb_auto_import(page):
     start.click()
     expect(start).to_be_enabled()
     assert sent[2]["password"] is None and not sent[2]["udid"]
+    assert not any(job["include_media"] for job in sent)
+    page.click("#usb-media-btn")
+    expect(start).to_be_enabled()
+    assert sent[-1]["include_media"] is True
+    start.click()
+    expect(start).to_be_enabled()
+    assert sent[-1]["include_media"] is False
     page.unroute("**/api/usb/start", finish)
+
+
+def check_compact_folder(page, folder):
+    page.click("[data-view=exports]")
+    page.click("[data-subtab=sync]")
+    page.fill("#compact-path", str(folder))
+    page.click("#compact-save")
+    expect(page.locator("#compact-badge")).to_have_text("Automatic")
+    expect(page.locator("#compact-result")).to_contain_text("724 messages")
+    assert len(list(folder.glob("*.csv"))) >= 1 and not (folder / "media").exists()
+    page.click("#compact-save")
+    expect(page.locator("#compact-result")).to_contain_text("0 files written")
+    page.click("#compact-disconnect")
+    expect(page.locator("#compact-badge")).to_have_text("Off")
+    assert (folder / "WhatsApp Vault index.md").is_file()
+    page.click("[data-subtab=ai]")
+    page.click("[data-view=overview]")
 
 
 def check_updates(page):
@@ -662,10 +687,11 @@ def check_ai_folder(page, db):
 
 def main():
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
-        with synthetic_vault(Path(tmp)) as (url, db):
+        with synthetic_vault(Path(tmp) / "vault") as (url, db):
             browser = pw.chromium.launch(executable_path=which("google-chrome") or which("chromium"))
             try:
-                page = browser.new_page(viewport=dict(width=1320, height=820), locale="en-US", timezone_id="UTC")
+                context = browser.new_context(viewport=dict(width=1320, height=820), locale="en-US", timezone_id="UTC")
+                page = context.new_page()
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(url)
@@ -673,11 +699,17 @@ def main():
                 check_usb_auto_import(page)
                 check_windows_usb(page)
                 check_backup_phases(page)
+                # Keep the first load of the main page's privacy settings unprimed.
+                compact_page = page.context.new_page()
+                compact_page.on("pageerror", lambda error: errors.append(str(error)))
+                compact_page.goto(url)
+                check_compact_folder(compact_page, Path(tmp) / "Dropbox")
+                compact_page.close()
                 check_history(page)
                 check_privacy(page, db)
                 page.set_viewport_size(dict(width=1320, height=820))
                 check_privacy_races(page, db)
-                check_archive_recovery(page, Path(tmp))
+                check_archive_recovery(page, Path(tmp) / "vault")
                 check_updates(page)
                 check_zip(page, Path(tmp) / "portable.zip")
                 check_search_repair(page, db)

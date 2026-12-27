@@ -133,6 +133,9 @@ def validate_sync_folder(db: VaultDB, folder: Path) -> Path:
     """Keep the shared mirror disjoint from private vault data, including through links."""
     root = Path(folder).expanduser().resolve()
     local = db.db_path.parent
+    compact = db.get_setting("compact_archive_folder")
+    if compact and (root.is_relative_to(compact) or Path(compact).is_relative_to(root)):
+        raise ValueError("Keep multi-PC sync separate from the compact text archive.")
     protected = (db.media_store.root, (local / "usb_staging").resolve(), (local / "ai-archive").resolve(),
                  (local / "AI Folders").resolve())
     if local.is_relative_to(root) or any(

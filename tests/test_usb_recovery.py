@@ -130,6 +130,31 @@ def test_auto_transfer_uses_connected_phone_only(manager, phone):
     assert phone.imports == ["Z-PHONE", "Z-PHONE"]
 
 
+def test_quick_and_media_backups_keep_independent_checkpoints(manager, phone, monkeypatch):
+    monkeypatch.setattr("whatsapp_vault.usb_baseline.prepare_baseline", lambda *args: False)
+
+    def backup(**options):
+        state = manager.start_backup(udid=phone.udid, **options)
+        manager._worker.join(5)
+        assert manager.get_state()["status"] == "completed"
+        return state
+
+    assert backup(include_media=True)["include_media"]
+    media = manager.staging_root / phone.udid
+    original = media / phone.udid / "photo.jpg"
+    original.write_bytes(b"original")
+    assert not backup()["include_media"]
+    quick = manager.staging_root / usb._QUICK_DIR
+    assert usb._transfer_state(quick, phone.udid) == "database"
+    assert usb._transfer_state(media, phone.udid) == "media"
+    assert {item["quick"] for item in manager.list_staged_backups()} == {False, True}
+    backup(include_media=True)
+    backup()
+    assert phone.transfers == [True, True, False, False]
+    assert original.read_bytes() == b"original"
+    assert not (quick / phone.udid / original.name).exists()
+
+
 def test_reported_device_mismatch_stops_before_backup(manager, phone):
     state = run(manager, "A-PHONE")
     assert state["status"] == "error"

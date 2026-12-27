@@ -14,7 +14,11 @@ test("index.html has semantic landmarks, bespoke icon, calm layout, and the curr
   assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/static\/icon\.svg">/);
   const version = fs.readFileSync(path.resolve(webDir, "../../version.txt"), "utf8").trim();
   assert.ok(html.includes("Offline · v" + version));
-  assert.match(html, /Set up Google Drive or OneDrive/);
+  assert.match(html, /Google Drive, OneDrive, Dropbox/);
+  assert.match(html, /id="usb-start-btn" class="btn btn-primary" type="button">Quick Backup/);
+  assert.match(html, /id="usb-media-btn".*>Media Backup/);
+  assert.doesNotMatch(html, /id="usb-include-media"/);
+  assert.match(html, /Compact text archive/);
   assert.match(html, /AI Archive/);
   assert.match(html, /Optional assistant instructions/);
   assert.match(html, /Work-Chats-Only Privacy/);

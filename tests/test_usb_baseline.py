@@ -77,8 +77,12 @@ def _contents(folder):
 
 
 @pytest.mark.parametrize("encrypted", [False, True])
-def test_seed_newest_matching_backup_without_other_payloads(roots, encrypted):
+@pytest.mark.parametrize("quick", [False, True])
+def test_seed_newest_matching_backup_without_other_payloads(roots, encrypted, quick):
     root, target, apple = roots
+    if quick:
+        target = root / seed._QUICK_DIR
+        target.mkdir()
     _backup(root / DEVICE / DEVICE)
     _backup(apple / "other", day=5, device="NOT-MINE")
     _backup(root / "default" / DEVICE, day=2)

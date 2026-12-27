@@ -24,6 +24,7 @@ from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
+from . import compact_archive
 from .apple_backups import discover_apple_backups
 from .ai_archive import build_ai_archive, create_ai_folder, get_ai_archive_status
 from .ai_skills import build_skill_download, list_ai_skills
@@ -186,6 +187,9 @@ class VaultApp:
                     out["cloud_sync_error"] = str(exc)
             else:
                 out["cloud_sync_error"] = "Shared folder unavailable. Reconnect and sync again."
+        if usb and self.db.get_setting(compact_archive.FOLDER_KEY):
+            self.usb_manager._phase("syncing", "Updating changed files in the compact text archive…")
+        out.update(compact_archive.refresh(self.db))
         return out
 
     def select_media(self, body: dict[str, Any], *, confirm: bool) -> dict[str, Any]:
@@ -272,7 +276,7 @@ class VaultApp:
         if plan.requires_usb:
             def on_ready(source: Path) -> ImportReport:
                 report, hooks = import_reviewed(source)
-                if hooks.get("ai_archive_error") or hooks.get("cloud_sync_error"):
+                if hooks.get("ai_archive_error") or hooks.get("cloud_sync_error") or hooks.get("compact_error"):
                     report.detail += " Import saved locally. Check AI & Sync for updates that need retrying."
                 return report
 
@@ -336,6 +340,11 @@ class VaultApp:
             target = Path(sync_folder).expanduser().resolve()
             if not target.is_dir():
                 raise FileNotFoundError(f"Cloud sync folder not found: {target}")
+            return target
+        if key == "compact_archive":
+            target = compact_archive.validate_folder(self.db, self.db.get_setting(compact_archive.FOLDER_KEY))
+            if not target.is_dir():
+                raise FileNotFoundError("Reconnect the compact archive folder.")
             return target
         raise ValueError(
             f"Unknown folder target '{target_key}'. Allowed targets: data_dir, ai_archive, ai_snapshot, media, usb_staging, cloud_sync_dir."
@@ -642,6 +651,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/sync/status":
                 app = self.server.app
                 self._send_json({
+                    "compact": compact_archive.status(app.db),
                     "cloud_sync": get_cloud_sync_status(app.db),
                     "ai_archive": get_ai_archive_status(app.db, app.ai_archive_dir),
                     "sync_filter": app.db.get_sync_filter(),
@@ -759,6 +769,9 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/usb/start":
                 body = self._read_json_body()
                 pick = body.get("pick_chats", False)
+                include_media = body.get("include_media", False)
+                if not isinstance(include_media, bool):
+                    raise ValueError("Invalid media backup mode.")
                 if not isinstance(pick, bool):
                     raise ValueError("Invalid chat selection mode.")
                 if body.get("password") is not None and not isinstance(body["password"], str):
@@ -767,14 +780,14 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     if pick or body.get("password") is not None:
                         raise ValueError("Saved passwords are for standard USB backups only.")
                     self._send_json(app.usb_auto.start_saved(
-                        body.get("udid"), include_media=bool(body.get("include_media", True)),
+                        body.get("udid"), include_media=include_media,
                         incremental=bool(body.get("incremental", True)),
                     ))
                     return
                 state = app.usb_manager.start_backup(
                     udid=str(body.get("udid") or ""),
                     pick_chats=pick,
-                    include_media=not pick and bool(body.get("include_media", True)),
+                    include_media=not pick and include_media,
                     incremental=bool(body.get("incremental", True)),
                     backup_password=body.get("password") or None,
                 )
@@ -939,7 +952,8 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     self._send_json({"report": report.to_dict(), "hooks": hooks, "sync_filter": app.db.get_sync_filter()})
                     return
 
-            if path in ("/api/sync/config", "/api/sync/now", "/api/sync/filter", "/api/ai-archive/rebuild"):
+            if path in ("/api/sync/config", "/api/sync/now", "/api/sync/filter",
+                        "/api/sync/compact", "/api/ai-archive/rebuild"):
                 # Read request data before acquiring the lock. Scope changes must
                 # not race a publish started by USB, enrichment or manual sync.
                 body = self._read_json_body()
@@ -1094,6 +1108,25 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_sync_action(self, path: str, body: dict[str, Any]) -> None:
         app = self.server.app
+        if path == "/api/sync/compact":
+            current = app.db.get_setting(compact_archive.FOLDER_KEY)
+            if body.get("previous_folder") != current:
+                raise RuntimeError("Compact archive folder changed. Reload settings first.")
+            action = body.get("action")
+            if action == "disconnect":
+                app.db.set_settings({compact_archive.FOLDER_KEY: "", "compact_pending": "0", "compact_last": "{}"})
+            elif action in ("save", "refresh"):
+                self._check_expected_filter(body, required=True, allow_empty=bool(current))
+                folder = body.get("folder") if action == "save" else None
+                if action == "save" and (not isinstance(folder, str) or not folder.strip()):
+                    raise ValueError("Enter the full path of a new or empty folder.")
+                if current and action == "save" and current != folder:
+                    raise ValueError("Disconnect the previous archive before choosing another folder.")
+                compact_archive.publish(app.db, folder)
+            else:
+                raise ValueError("Invalid compact archive action.")
+            self._send_json({"compact": compact_archive.status(app.db)})
+            return
         self._check_expected_filter(body)
         if path == "/api/sync/config":
             if "sync_folder" in body:
@@ -1137,6 +1170,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             if ai_on:
                 build_ai_archive(app.db, app.ai_archive_dir, full_rebuild=False, automatic=True)
             self._send_json({
+                **compact_archive.refresh(app.db),
                 "report": report.to_dict(),
                 "cloud_sync": get_cloud_sync_status(app.db),
                 "ai_archive": get_ai_archive_status(app.db, app.ai_archive_dir),
@@ -1176,6 +1210,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 if report:
                     sync_ai_report = report.to_dict()
             status = get_cloud_sync_status(app.db)
+            compact = compact_archive.refresh(app.db)
             warning = ""
             if status["ai_cleanup_pending"]:
                 warning = (
@@ -1183,6 +1218,8 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     "archive. Reconnect the drive, close any open archive files and use Sync Now to retry cleanup."
                 )
 
+            if compact.get("compact_error"):
+                warning = (warning + " " + compact["compact_error"]).strip()
             self._send_json({
                 "sync_filter": sf,
                 "chats": app.db.list_chats(limit=None),
@@ -1298,6 +1335,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             "recent_runs": app.db.list_sync_runs(limit=12),
             "usb": app.usb_manager.get_state(),
             "staged_backups": app.usb_manager.list_staged_backups(),
+            "compact": compact_archive.status(app.db),
             "cloud_sync": get_cloud_sync_status(app.db),
             "ai_archive": get_ai_archive_status(app.db, app.ai_archive_dir),
             "sync_filter": app.db.get_sync_filter(),

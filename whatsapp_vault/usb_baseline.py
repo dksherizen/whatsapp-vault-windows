@@ -1,4 +1,4 @@
-"""Seed the isolated chat picker from a finished local backup of this iPhone."""
+"""Seed an isolated messages-only backup from a finished local backup of this iPhone."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from .usb_sync import (
     _DATABASE_PATHS,
     _DEVICE_ID,
     _PICK_DIR,
+    _QUICK_DIR,
     _PICK_FILES,
     _checkpoint,
     _transfer_state,
@@ -193,7 +194,7 @@ def prepare_baseline(staging_root: Path, target_root: Path, udid: str) -> bool:
     """Try the newest matching backup. A miss leaves normal USB transfer available."""
     root = Path(staging_root).absolute()
     target = Path(target_root).absolute()
-    if not _DEVICE_ID.fullmatch(udid) or target != root / _PICK_DIR:
+    if not _DEVICE_ID.fullmatch(udid) or target not in (root / _PICK_DIR, root / _QUICK_DIR):
         return False
     try:
         if not _available(target, udid):
@@ -202,6 +203,7 @@ def prepare_baseline(staging_root: Path, target_root: Path, udid: str) -> bool:
         return False
 
     folders = [root / name / udid for name in (udid, "default")]
+    folders.append(root / (_PICK_DIR if target.name == _QUICK_DIR else _QUICK_DIR) / udid)
     folders.extend(Path(item["path"]) for item in apple.discover_apple_backups() if item["whatsapp"])
     candidates = []
     for folder in folders:

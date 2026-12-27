@@ -390,7 +390,7 @@
       const st = data.stats || {};
       // The overview also has sync actions before the user visits Privacy.
       if (!state.savedScope && data.sync_filter) state.savedScope = data.sync_filter;
-      const localMode = !(data.cloud_sync?.configured || data.enrich?.config?.api_key_set);
+      const localMode = !(data.cloud_sync?.configured || data.compact?.folder || data.enrich?.config?.api_key_set);
       $("sidebar-version").textContent = (localMode ? "Offline" : "Local vault") + " · v" + data.version;
       $("ov-data-dir").textContent = data.data_dir || "—";
       $("settings-data-dir").textContent = data.data_dir || "—";
@@ -422,10 +422,13 @@
       const cs = data.cloud_sync || {};
       const ai = data.ai_archive || {};
       showCleanupWarning(cs);
-      $("ov-sync-badge").textContent = cs.configured ? (cs.reachable ? "Connected" : "Offline") : "Local Only";
+      const compactOnly = !cs.configured && data.compact?.folder;
+      $("ov-sync-badge").textContent = cs.configured ? (cs.reachable ? "Connected" : "Offline") :
+        compactOnly ? (data.compact.pending ? "Update pending" : "Text only") : "Local Only";
       $("ov-sync-badge").className = "badge " + (cs.configured && cs.reachable ? "badge-safe" : "");
-      if (cs.sync_folder) {
-        $("ov-sync-folder").textContent = cs.sync_folder;
+      $("ov-sync-folder-wrap").querySelector("[data-open-folder]").dataset.openFolder = compactOnly ? "compact_archive" : "cloud_sync_dir";
+      if (cs.sync_folder || compactOnly) {
+        $("ov-sync-folder").textContent = cs.sync_folder || compactOnly;
         $("ov-sync-folder-wrap").classList.remove("hidden");
       } else {
         $("ov-sync-folder").textContent = "Not configured";
@@ -433,7 +436,10 @@
       }
       $("ov-sync-bundles").textContent = cs.configured
         ? (cs.applied_bundles || 0) + " applied · " + (cs.pending_remote_bundles || 0) + " remote pending"
+        : compactOnly ? "Compact text archive · " + Number(data.compact.last?.messages || 0).toLocaleString() + " messages"
         : "Shared folder not configured";
+      $("ov-sync-now").textContent = compactOnly ? "Update text archive" : "Sync Now";
+      $("ov-sync-now").dataset.compact = compactOnly || "";
       $("ov-ai-status").textContent = ai.index_exists
         ? Number(ai.months_indexed || 0).toLocaleString() +
           " months · " +
@@ -892,15 +898,15 @@
     toggle.disabled = Boolean(!saved || busy || savingUsb || wrong);
     if (!savingUsb) toggle.checked = Boolean(usbWindows.enabled);
     $("usb-auto-scope").textContent = (usbWindows.enabled
-      ? "On for " + label + (usbWindows.include_media ? " with media." : " without media.")
-      : (saved ? "" : "Save a password first. ") + "Turning this on uses the Include Media setting below and starts immediately if connected.") +
+      ? "On for " + label + " · Quick Backup only."
+      : (saved ? "" : "Save a password first. ") + "Turning this on starts Quick Backup immediately if connected.") +
       " Vault requests changes first and uses your saved sync settings. Keep Vault running in the tray. Unlock the iPhone if prompted.";
     $("usb-windows-status").textContent = usbWindows.notice || "";
   }
 
   async function configureUsb(action) {
     const body = { action, udid: usbWindows.udid, enabled: $("usb-on-connect").checked,
-      include_media: $("usb-include-media").checked };
+      include_media: false };
     if (action === "save") {
       if (!$("usb-password").value) {
         showBackupPassword("usb", true);
@@ -909,7 +915,6 @@
       }
       body.udid = usbSaveTarget();
       body.password = $("usb-password").value;
-      body.include_media = usbWindows.enabled ? usbWindows.include_media : body.include_media;
     }
     savingUsb = true;
     ++usbStatusRequest;
@@ -937,11 +942,6 @@
   function describeAutoImport() {
     const typed = Boolean($("usb-password").value);
     const pinned = rememberedUsb?.device;
-    const selected = $("usb-udid").value.trim();
-    const encrypted = state.stagedBackups.some(b => b.encrypted &&
-      (!selected || b.udid?.toLowerCase() === selected.toLowerCase()));
-    $("usb-start-btn").textContent = typed || pinned || $("usb-remember").checked || useWindowsPassword() ? "Back Up & Import Automatically"
-      : encrypted ? "Start Backup Without Password" : "Start iPhone USB Backup";
     $("usb-auto-note").textContent = useWindowsPassword()
       ? "Vault will use the Windows password saved for iPhone …" + usbWindows.udid.slice(-6) + "."
       : pinned
@@ -998,7 +998,7 @@
     $("staged-import-selected-btn").disabled = busy || !staged || !state.stagedPreviewSelectedJids.size;
     $("staged-preview-panel").inert = busy;
     $("usb-detect-btn").disabled = input.disabled = select.disabled = busy;
-    $("pick-usb-start").disabled = $("usb-start-btn").disabled = busy || (count > 1 && !udid);
+    $("pick-usb-start").disabled = $("usb-start-btn").disabled = $("usb-media-btn").disabled = busy || (count > 1 && !udid);
     $("usb-picker").classList.toggle("hidden", count < 2);
     if (!count) return;
 
@@ -1282,7 +1282,7 @@
     }
   }
 
-  async function startUsbBackup(pickChats = false, retryDevice = "") {
+  async function startUsbBackup(pickChats = false, retryDevice = "", media = false) {
     if ((retryDevice ? $("pick-retry") : $("usb-start-btn")).disabled || pendingScope()) return;
     if (pickChats && !retryDevice && !$("usb-udid").value.trim()) {
       await detectUsb();
@@ -1315,7 +1315,7 @@
       const payload = {
         udid: device,
         pick_chats: pickChats,
-        include_media: !pickChats && $("usb-include-media").checked,
+        include_media: !pickChats && media,
         incremental: pickChats || $("usb-incremental").checked,
         password: pickChats ? (verify && $("pick-refresh-password").value) || null
           : $("usb-password").value || rememberedUsb?.password || null,
@@ -1330,7 +1330,7 @@
       ++usbStatusRequest;
       pickStatus("");
       renderUsbState(st);
-      if (!pickChats) showToast("Started iPhone USB backup. Vault filters the incoming data for WhatsApp.");
+      if (!pickChats) showToast(media ? "Media Backup started." : "Quick Backup started. Existing media stays in your vault.");
     } catch (err) {
       if (pickChats) pickStatus(err.message, true);
       else showToast(err.message);
@@ -1395,7 +1395,7 @@
     if (choose) sel.add(new Option("Choose a backup…", ""));
     for (const item of state.stagedBackups) {
       const name = item.device_name || "iPhone Backup";
-      const label = [name, item.udid && "…" + item.udid.slice(-8), item.pick_chats && "Pick chats", fmtBytes(item.size_bytes),
+      const label = [name, item.udid && "…" + item.udid.slice(-8), item.pick_chats ? "Pick chats" : item.quick ? "Quick Backup" : "USB backup", fmtBytes(item.size_bytes),
         item.updated_at && fmtDateTime(item.updated_at), item.encrypted && "Encrypted"];
       sel.add(new Option(label.filter(Boolean).join(" · "), item.path));
     }
@@ -1482,6 +1482,7 @@
     const warnings = [];
     if (hooks.ai_archive_error) warnings.push("AI archive refresh failed. " + hooks.ai_archive_error);
     if (hooks.cloud_sync_error) warnings.push("Sync failed. " + hooks.cloud_sync_error);
+    if (hooks.compact_error) warnings.push(hooks.compact_error);
     if (sync.ai_cleanup_pending) {
       warnings.push("The shared AI archive may still include removed chats. Use Sync Now to retry cleanup.");
     }
@@ -2521,7 +2522,7 @@
       showCleanupWarning(res.cloud_sync, res.sync_ai_warning);
       const sf = res.sync_filter;
       if (!save) showToast("Reloaded the saved privacy selection.");
-      else if (res.sync_ai_warning) showToast("Selection saved. Shared AI archive cleanup is pending.");
+      else if (res.sync_ai_warning) showToast(res.sync_ai_warning);
       else showToast(
         sf.mode === "selected"
           ? "Saved Work-Chats-Only scope (" + sf.synced_chats_count + " of " + sf.total_chats + " chats)."
@@ -2753,7 +2754,7 @@
         (cs.applied_bundles || 0) + " applied · " + (cs.remote_bundles || 0) + " remote (" + (cs.pending_remote_bundles || 0) + " new)";
       $("sync-last-ts").textContent = cs.last_sync_ts ? fmtDateTime(cs.last_sync_ts) : "Never";
 
-      $("ai-cloud").textContent = cs.sync_folder ? "Manage cloud sync" : "Set up Google Drive or OneDrive";
+      renderCompact(data.compact || {});
       const blocked = Boolean(ai.refresh_interrupted || cs.ai_cleanup_pending || (cs.configured && !cs.reachable));
       $("ai-copy-review").disabled = blocked || !ai.index_exists || !ai.messages_indexed;
       $("ai-access-note").textContent = blocked
@@ -2783,6 +2784,52 @@
       }
     } catch (err) {
       if (request === settingsRequest) showToast(err.message);
+    }
+  }
+
+  let compactFolder = "";
+  function renderCompact(compact) {
+    const folder = compact.folder || "";
+    const last = compact.last || {};
+    const path = $("compact-path");
+    if (folder || compactFolder) path.value = folder;
+    compactFolder = folder;
+    path.readOnly = Boolean(folder);
+    $("compact-scope").textContent = "Saved Privacy selection · " +
+      Number(state.savedScope?.effective_chat_ids?.length || 0).toLocaleString() + " chats. Originals stay in your vault.";
+    $("compact-save").textContent = folder ? "Update Now" : "Save & Update";
+    $("compact-open").classList.toggle("hidden", !folder);
+    $("compact-disconnect").classList.toggle("hidden", !folder);
+    $("compact-badge").textContent = compact.pending ? "Update pending" : folder ? "Automatic" : "Off";
+    $("compact-badge").className = "badge" + (compact.pending ? " badge-warn" : folder ? " badge-safe" : "");
+    $("compact-result").className = compact.pending ? "result-note error" : "muted-text";
+    $("compact-result").textContent = compact.pending
+      ? "Older chats may still be visible. Reconnect the folder and choose Update Now."
+      : last.updated_at ? Number(last.messages).toLocaleString() + " messages in " + last.csv_files +
+        " CSVs · " + last.written + " files written · " + fmtDateTime(last.updated_at) : "";
+    $("compact-hint").textContent = folder
+      ? "Your desktop sync app handles uploads. Disconnect stops future updates and leaves existing files in place."
+      : "Paste a full path to a new or empty folder in Google Drive, OneDrive, Dropbox or another synced location. Anyone with folder access can read these messages.";
+  }
+
+  async function updateCompact(disconnect = false, previous = compactFolder) {
+    if (pendingScope() || $("compact-save").disabled) return;
+    const action = disconnect ? "disconnect" : previous ? "refresh" : "save";
+    const body = {action, previous_folder: previous};
+    if (action === "save") body.folder = $("compact-path").value.trim().replace(/^"|"$/g, "");
+    $("compact-save").disabled = $("compact-disconnect").disabled = $("ov-sync-now").disabled = true;
+    $("compact-result").textContent = disconnect ? "Disconnecting…" : "Checking the text archive…";
+    try {
+      const res = await postWithScope("/api/sync/compact", body);
+      renderCompact(res.compact);
+      showToast(disconnect ? "Automatic updates stopped. Files were kept." : "Compact text archive updated.");
+      await loadOverview();
+    } catch (err) {
+      $("compact-result").textContent = err.message;
+      $("compact-result").className = "result-note error";
+      showToast(err.message);
+    } finally {
+      $("compact-save").disabled = $("compact-disconnect").disabled = $("ov-sync-now").disabled = false;
     }
   }
 
@@ -3104,7 +3151,11 @@
       }
     });
 
-    $("ov-sync-now").addEventListener("click", triggerSyncNow);
+    $("ov-sync-now").addEventListener("click", () => {
+      const folder = $("ov-sync-now").dataset.compact;
+      if (folder) updateCompact(false, folder);
+      else triggerSyncNow();
+    });
     document.querySelectorAll("[data-archive-update]").forEach((button) => {
       button.addEventListener("click", () => updateAiArchive(button.dataset.archiveUpdate === "full"));
     });
@@ -3274,6 +3325,7 @@
     document.addEventListener("visibilitychange", refreshUsb);
     window.addEventListener("focus", refreshUsb);
     $("usb-start-btn").addEventListener("click", () => startUsbBackup());
+    $("usb-media-btn").addEventListener("click", () => startUsbBackup(false, "", true));
     $("usb-cancel-btn").addEventListener("click", async () => {
       await api("/api/usb/cancel", { method: "POST", body: "{}" });
       loadUsbStatus();
@@ -3406,6 +3458,13 @@
     // Sync, AI Media Reader & Integrity
     $("sync-save-btn").addEventListener("click", saveSyncConfig);
     $("sync-now-btn").addEventListener("click", triggerSyncNow);
+    $("compact-save").addEventListener("click", () => updateCompact());
+    $("compact-disconnect").addEventListener("click", () => updateCompact(true));
+    $("compact-privacy").addEventListener("click", () => $("ai-privacy").click());
+    $("ai-compact").addEventListener("click", () => {
+      setSubtab("sync");
+      $("compact-path").focus();
+    });
     $("ai-enabled-toggle").addEventListener("change", saveSyncConfig);
     $("ai-cloud").addEventListener("click", () => {
       setSubtab("sync");

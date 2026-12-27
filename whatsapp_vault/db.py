@@ -1643,6 +1643,8 @@ class VaultDB:
             self._conn.execute("SAVEPOINT privacy_scope")
             try:
                 yield
+                if self.get_setting("compact_archive_folder"):
+                    self._conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('compact_pending','1')")
                 folder = self.get_setting("sync_folder").strip()
                 if folder:
                     self._conn.execute(

@@ -82,7 +82,6 @@ class UsbAutomation:
         self.thread = None
         self.device = self.notice = ""
         self.enabled = self.connected = False
-        self.media = True
         self.absent = 0
         if self.available:
             try:
@@ -96,7 +95,6 @@ class UsbAutomation:
         was_enabled = self.enabled
         self.device = record["udid"] if record else ""
         self.enabled = bool(record and record["enabled"])
-        self.media = record["include_media"] if record else True
         self.connected = self.connected and was_enabled and self.enabled
         self.absent = 0
         self.notice = ""
@@ -107,7 +105,7 @@ class UsbAutomation:
     def status(self):
         with self.lock:
             return dict(available=self.available, udid=self.device, enabled=self.enabled,
-                        include_media=self.media, notice=self.notice)
+                        include_media=False, notice=self.notice)
 
     def _read(self, device):
         try:
@@ -154,7 +152,7 @@ class UsbAutomation:
                 password = self._read(device)["password"]
             elif self.device and self.device != device:
                 raise ValueError("Forget the saved iPhone before saving a different one.")
-            record = dict(udid=device, password=password, enabled=body["enabled"], include_media=body["include_media"])
+            record = dict(udid=device, password=password, enabled=body["enabled"], include_media=False)
             try:
                 self.store.write(record)
             except Exception:
@@ -205,7 +203,7 @@ class UsbAutomation:
                     self.connected = True
                 return
             try:
-                self.start_saved(self.device, include_media=self.media, incremental=True, automatic=True)
+                self.start_saved(self.device, include_media=False, incremental=True, automatic=True)
                 self.notice = ""
             except ValueError:
                 self.enabled = False

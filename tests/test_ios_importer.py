@@ -146,6 +146,27 @@ def test_import_chatstorage_and_idempotency(tmp_path: Path) -> None:
         db.close()
 
 
+def test_quick_media_quick_preserves_original_and_link(tmp_path):
+    source = tmp_path / "ios"
+    source.mkdir()
+    cs = source / "ChatStorage.sqlite"
+    _create_synthetic_chatstorage(cs, source)
+    db = VaultDB(tmp_path / "private" / "vault.db")
+    try:
+        assert import_chatstorage_sqlite(db, cs, _whatsapp_text_only=True).media_added == 0
+        full = import_chatstorage_sqlite(db, cs, media_root=source)
+        assert full.media_added == 1 and full.messages_added == 0
+        chat = next(c for c in db.list_chats() if c["title"] == "Taylor")
+        sha = db.get_chat_messages(chat["id"])[1]["media_sha256"]
+        path = db.media_store.root / db.get_media(sha)["rel_path"]
+        before = (path.read_bytes(), path.stat().st_mtime_ns)
+        assert import_chatstorage_sqlite(db, cs, _whatsapp_text_only=True).messages_added == 0
+        assert db.get_chat_messages(chat["id"])[1]["media_sha256"] == sha
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    finally:
+        db.close()
+
+
 def test_import_itunes_backup_folder_reads_only_whatsapp(tmp_path: Path) -> None:
     # Build synthetic iOS ChatStorage + photo first
     raw_dir = tmp_path / "raw"

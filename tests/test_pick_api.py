@@ -104,6 +104,39 @@ def test_windows_usb_credential_failures_are_private(api, monkeypatch):
     assert request("usb/automation", body)[0] == 400
 
 
+def test_quick_by_default_media_only_on_explicit_request(api, monkeypatch):
+    request, app = api
+    start = Mock(return_value={"status": "running"})
+    monkeypatch.setattr(app.usb_manager, "start_backup", start)
+    assert request("usb/start", {})[0] == 200
+    assert not start.call_args.kwargs["include_media"]
+    assert request("usb/start", {"include_media": "false"})[0] == 400
+    assert request("usb/start", {"include_media": True})[0] == 200
+    assert start.call_args.kwargs["include_media"]
+
+
+def test_compact_folder_follows_imports_and_privacy(api, tmp_path):
+    request, app = api
+    app.db.set_setting("ai_archive_enabled", "0")
+    folder = tmp_path / "Compact"
+    app.db.insert_message(chat_jid="1", chat_title="One", timestamp=1700000000, body="Private")
+    body = dict(action="save", folder=str(folder), previous_folder="")
+    assert request("sync/compact", body)[0] == 400
+    body["expected_filter"] = app.db.get_sync_filter()
+    code, resp = request("sync/compact", body)
+    assert code == 200 and resp["compact"]["last"]["messages"] == 1
+    app.db.insert_message(chat_jid="2", chat_title="Two", timestamp=1700000001, body="Keep")
+    assert app._post_import_hooks()["compact"]["messages"] == 2
+    assert not app.db.get_setting("sync_folder")
+    code, _ = request("sync/filter", {"mode": "selected", "allowed_chat_ids": [2]})
+    assert code == 200
+    content = next(folder.glob("*.csv")).read_text()
+    assert "Private" not in content and "Keep" in content
+    code, _ = request("sync/compact", {"action": "disconnect", "previous_folder": str(folder)})
+    assert code == 200 and not app.db.get_setting("compact_archive_folder")
+    assert next(folder.glob("*.csv")).read_text() == content
+
+
 def test_discovery_is_explicit_and_authenticated(api, monkeypatch):
     request, app = api
     discover = Mock(return_value=[{"name": "Test phone"}])
