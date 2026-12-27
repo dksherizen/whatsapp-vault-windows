@@ -223,7 +223,12 @@ def test_phone_confirms_actual_mode_only_from_new_status(manager, phone, full):
     manager._observe_backup_mode(folder)
     assert not manager.get_state()["mode_confirmed"]
     assert manager.get_state()["transfer_mode"] == "incremental"
-    status.write_bytes(plistlib.dumps({"SnapshotState": "uploading", "IsFullBackup": full}))
+    for phase in ("uploading", "moving"):
+        status.write_bytes(plistlib.dumps({"SnapshotState": phase, "IsFullBackup": True}))
+        manager._observe_backup_mode(folder)
+        assert not manager.get_state()["mode_confirmed"]
+        assert manager.get_state()["transfer_mode"] == "incremental"
+    status.write_bytes(plistlib.dumps({"SnapshotState": "finished", "IsFullBackup": full, "UUID": "new"}))
     manager._observe_backup_mode(folder)
     state = manager.get_state()
     assert state["mode_confirmed"]
@@ -450,6 +455,48 @@ def test_device_link_reports_move_counts_and_preserves_callback(manager, tmp_pat
     assert states[-1]["phase"] == "finalizing"
 
 
+def test_import_totals_cannot_replace_incremental_usb_counts(manager, phone, monkeypatch):
+    def transfer(target, device, *args):
+        stage(target / device, device)
+        manager._state.kept_bytes = 512
+        manager._state.discarded_files = 4
+        return device
+
+    monkeypatch.setattr(manager, "_run_direct_pymobiledevice3", transfer)
+    monkeypatch.setattr(usb, "import_chatstorage_sqlite", lambda *args, **kwargs: usb.ImportReport(
+        source="ios_usb", discarded_files=125000, kept_bytes=10000000
+    ))
+    result = run(manager, phone.udid)
+    assert result["status"] == "completed"
+    assert result["last_report"]["discarded_files"] == 125000
+    assert result["kept_bytes"] == 512 and result["discarded_files"] == 4
+    assert "Skipped: 4" in result["diagnostic_log"]
+
+
+def test_shareable_log_keeps_timings_without_private_driver_details(manager):
+    job = manager._state = usb.USBJobState(
+        status="running", started_at=100, udid="private-id", ready_path="private-path",
+        transfer_mode="incremental", last_report={"detail": "private-text"},
+    )
+    manager._phase("comparing", "private-message")
+    job.milestones["comparing"] = 125
+    for _ in range(90):
+        manager._append_log_unlocked("private-file.jpg")
+    manager._phase("streaming", "private-text")
+    job.milestones["streaming"] = 346
+    manager._phase("sending_index", "private-index")
+    manager._phase("comparing", "private-message")
+    assert job.phase == "finalizing"
+    job.finished_at = 401
+    job.status = job.phase = "error"
+    job.failure_stage = "opening"
+    report = manager.get_state()["diagnostic_log"]
+    assert "private" not in report
+    assert "After index to first files: 221s" in report
+    assert "Stopped during: Opening saved backup" in report
+    assert "+25s  Index sent" in report and "+301s  Error" in report
+
+
 def test_index_exchange_is_not_incoming_file_progress(manager, phone, monkeypatch):
     observed = []
 
@@ -462,6 +509,10 @@ def test_index_exchange_is_not_incoming_file_progress(manager, phone, monkeypatc
     asyncio.run(dl._dl_handlers["DLMessageDownloadFiles"](["DLMessageDownloadFiles", ["PHONE/Manifest.db"]]))
     assert observed == ["sending_index"]
     assert manager.get_state()["phase"] == "comparing"
+    sent = manager.get_state()["index_sent_at"]
+    asyncio.run(dl._dl_handlers["DLMessageDownloadFiles"](["DLMessageDownloadFiles", ["PHONE/Info.plist"]]))
+    assert manager.get_state()["phase"] == "comparing"
+    assert manager.get_state()["index_sent_at"] == sent
     assert manager.get_state()["activity_age"] < 5
 
     class Service:

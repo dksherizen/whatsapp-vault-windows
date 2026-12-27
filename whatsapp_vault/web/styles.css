@@ -1127,7 +1127,9 @@ summary:focus-visible {
   padding: 2px 8px;
 }
 .progress-track { height: 7px; border-radius: 999px; background: var(--border); overflow: hidden; }
-#usb-step { display: block; margin-bottom: 8px; }
+.usb-step-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+#usb-copy-log { flex-shrink: 0; }
+#usb-copy-manual { width: 100%; font: 12px/1.45 ui-monospace, Consolas, monospace; }
 #usb-track.busy .progress-fill {
   background: repeating-linear-gradient(120deg, var(--accent) 0 6px, var(--accent-soft) 6px 12px);
 }

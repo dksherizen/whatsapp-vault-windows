@@ -13,6 +13,8 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from whatsapp_vault.config import VaultConfig
 from whatsapp_vault.db import VaultDB, _needs_sender_name_repair, is_garbled_base64_name
 from whatsapp_vault.ios_importer import (
@@ -572,7 +574,8 @@ def test_api_chats_default_limit_supports_over_200_chats(tmp_path: Path) -> None
         app.close()
 
 
-def test_usb_manager_bootstraps_and_injects_virtual_stubs_on_incremental_run(tmp_path: Path) -> None:
+@pytest.mark.parametrize("zero_cache", [True, False])
+def test_usb_manager_bootstraps_and_injects_virtual_stubs_on_incremental_run(tmp_path: Path, zero_cache) -> None:
     """End-to-end test: USBSyncManager wraps Mobilebackup2Service.device_link and serves virtual stubs during incremental run."""
     import sys
     import types
@@ -603,6 +606,8 @@ def test_usb_manager_bootstraps_and_injects_virtual_stubs_on_incremental_run(tmp
     mconn.commit()
     mconn.close()
 
+    if zero_cache:
+        save_virtual_stubs(device_dir, {"ab": {non_wa_1: {"size": 0, "mtime": 1}}})
     preflight_seen: dict[str, dict] = {}
     recorded_full: list[bool] = []
 

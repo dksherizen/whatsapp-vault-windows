@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 from xml.parsers.expat import ExpatError
 
+from . import __version__
 from .db import VaultDB
 from .media_selection import valid_file_id
 from .ios_importer import (
@@ -426,6 +427,8 @@ def attach_virtual_stubs_to_device_link(
 
         dl.preserve_file = _wrapped_preserve
 
+    index_sent = False
+
     async def _wrapped_contents_of_directory(message: Any) -> None:
         data: dict[str, dict[str, Any]] = {}
         rel_target = str(message[1])
@@ -477,10 +480,13 @@ def attach_virtual_stubs_to_device_link(
                 }
 
         await dl.status_response(0, status_dict=data)
+        if progress:
+            progress("listing", "Sent the requested file list to the iPhone…", 0)
 
     orig_download = getattr(dl, "download_files", None)
 
     async def _wrapped_download(message: Any) -> None:
+        nonlocal index_sent
         # DeviceLink calls host-to-phone requests "downloads". Only identify
         # the index when the phone actually asks for that file.
         files = message[1]
@@ -492,9 +498,10 @@ def attach_virtual_stubs_to_device_link(
                      "Sending the previous backup index to the iPhone…" if manifest
                      else "Sending requested backup data to the iPhone…", 0)
         await orig_download(message)
+        index_sent = index_sent or manifest
         if progress:
-            progress("comparing" if manifest else "waiting_device",
-                     "Index sent. Waiting for the iPhone to report changes…" if manifest
+            progress("comparing" if index_sent else "waiting_device",
+                     "Index sent. Waiting for the iPhone to report changes…" if index_sent
                      else "Waiting for the next iPhone backup operation…", 0)
 
     orig_remove_items = getattr(dl, "remove_items", None)
@@ -1274,6 +1281,25 @@ def find_staged_whatsapp_source(
     return matches[0] if matches else ("none", None)
 
 
+_STAGES = {
+    "connecting": "Connecting to iPhone", "waiting_unlock": "Waiting for unlock",
+    "waiting_passcode": "Requested iPhone confirmation", "preparing": "Preparing backup",
+    "sending_index": "Sending previous index", "comparing": "Index sent, waiting for changes",
+    "listing": "Responded to a file list request", "streaming": "Receiving files",
+    "returning_index": "Sending index after file transfer", "index_returned": "Index returned to iPhone",
+    "reindexing": "Updating index for next backup",
+    "moving": "Moving files", "cleanup": "Cleaning up temporary files",
+    "indexing": "Preparing backup index", "verifying": "Verifying backup",
+    "opening": "Opening saved backup", "importing": "Importing messages",
+    "saving": "Saving messages", "archiving": "Updating AI archive", "syncing": "Syncing",
+    "waiting_device": "Waiting for iPhone", "sending": "Sending requested data",
+    "updating": "Applying removals", "finalizing": "Finalizing backup",
+    "awaiting_password": "Backup saved, password needed", "choose_chats": "Ready to choose chats",
+    "stopping": "Stopping", "cancelled": "Cancelled", "completed": "Completed",
+    "error": "Error", "idle": "Idle",
+}
+
+
 @dataclass
 class USBJobState:
     status: str = "idle"  # idle | running | importing | completed | error | cancelled
@@ -1301,6 +1327,64 @@ class USBJobState:
     finished_at: Optional[float] = None
     last_report: Optional[dict[str, Any]] = None
     logs: list[str] = field(default_factory=list)
+    milestones: dict[str, float] = field(default_factory=dict)
+    directory_requests: int = 0
+    index_entries: int = 0
+    index_repair: bool = False
+    failure_stage: str = ""
+
+    def mark(self, phase: str) -> None:
+        # First occurrence only. Repeated file batches cannot evict startup timings.
+        if phase in _STAGES and phase not in self.milestones:
+            self.milestones[phase] = time.time()
+
+    def diagnostic_log(self) -> str:
+        """Produce shareable diagnostics without copying raw driver output or paths."""
+        if self.status == "idle":
+            return ""
+        now = self.finished_at or time.time()
+        start = self.started_at or now
+        mode = {"full": "Full", "incremental": "Incremental" if self.mode_confirmed else "Pending"}.get(
+            self.transfer_mode, "Pending"
+        )
+        lines = [
+            f"WhatsApp Vault v{__version__} | Backup log",
+            time.strftime("Started %Y-%m-%d %H:%M:%S local", time.localtime(start)),
+            "Saved backup import" if self.staged_import else
+            f"USB | Requested {'incremental' if self.incremental else 'full'} | Mode: {mode} | "
+            f"Media {'on' if self.include_media else 'off'}",
+            f"Stage: {_STAGES.get(self.phase, 'Unknown')} | Elapsed: {max(0, int(now-start))}s",
+        ]
+        if self.failure_stage:
+            lines.append("Stopped during: " + _STAGES.get(self.failure_stage, "Unknown"))
+        if not self.staged_import:
+            if self.full_reason in {
+                "The last transfer was interrupted", "The previous backup excluded media",
+                "No complete matching backup for this iPhone",
+                "iPhone reported a full backup after a request for changes",
+            }:
+                lines.append(self.full_reason)
+            lines.extend([
+                f"Index entries: {self.index_entries} | Repair attempted: {self.index_repair}",
+                f"File lists sent: {self.directory_requests} | Backup saved: {self.backup_saved}",
+                f"Kept: {self.kept_files} files ({self.kept_bytes} bytes) | Skipped: {self.discarded_files}",
+            ])
+            sent = self.milestones.get("comparing")
+            if sent:
+                first = self.milestones.get("streaming")
+                lines.append(f"After index to {'first files' if first else 'current stage'}: "
+                             f"{max(0, int((first or now) - sent))}s")
+        if self.last_activity and self.status in ("running", "importing"):
+            lines.append(f"Last activity: {max(0, int(now-self.last_activity))}s ago")
+            if self.percent > 0:
+                lines.append(f"Step progress: {self.percent:.1f}%")
+        lines.append("Timeline (first occurrence)")
+        for key, stamp in self.milestones.items():
+            if key in _STAGES:
+                lines.append(f"+{max(0, int(stamp-start))}s  {_STAGES[key]}")
+        if self.finished_at:
+            lines.append(f"+{max(0, int(now-start))}s  {_STAGES.get(self.phase, 'Stopped')}")
+        return "\n".join(lines)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1327,7 +1411,11 @@ class USBJobState:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "last_report": self.last_report,
-            "logs": self.logs[-30:],
+            "logs": self.logs[-80:],
+            "diagnostic_log": self.diagnostic_log(),
+            "directory_requests": self.directory_requests,
+            "index_sent_at": self.milestones.get("comparing"),
+            "first_files_at": self.milestones.get("streaming"),
         }
 
 
@@ -1624,6 +1712,7 @@ class USBSyncManager:
             return report
         except Exception:
             with self._lock:
+                self._state.failure_stage = self._state.phase
                 self._state.status = self._state.phase = "error"
                 self._state.finished_at = time.time()
                 self._state.message = "Import stopped. Review the saved backup and the import details."
@@ -1858,8 +1947,9 @@ class USBSyncManager:
             previous = self._prior_status
         status = _snapshot_status(folder)
         full = status.get("IsFullBackup")
-        if (type(full) is not bool or status == previous
-                or status.get("SnapshotState") not in ("uploading", "finished")):
+        # iOS can write IsFullBackup=True throughout uploading and moving,
+        # then set it to False in the final status of the very same backup.
+        if type(full) is not bool or status == previous or status.get("SnapshotState") != "finished":
             return
         with self._lock:
             if job is not self._state or job.mode_confirmed:
@@ -1867,7 +1957,7 @@ class USBSyncManager:
             job.mode_confirmed = True
             if full:
                 job.transfer_mode = "full"
-                job.full_reason = "iPhone switched to a full transfer"
+                job.full_reason = "iPhone reported a full backup after a request for changes"
                 self._append_log_unlocked(job.full_reason + ". This can take much longer.")
             else:
                 self._append_log_unlocked("iPhone confirmed an incremental backup.")
@@ -1884,7 +1974,6 @@ class USBSyncManager:
                     folder = refresh.candidate if refresh else _device_folder(target_dir, self._state.udid)
                 else:
                     folder = _device_folder(self._transfer_root or target_dir, self._state.udid)
-                self._observe_backup_mode(folder)
                 if self._state.phase != "streaming":
                     continue
                 # Once only excluded files are arriving, rescanning tens of thousands
@@ -1933,6 +2022,21 @@ class USBSyncManager:
         with self._lock:
             if self._state.phase == "stopping":
                 return
+            if "streaming" in self._state.milestones:
+                if phase == "sending_index":
+                    phase, message = "returning_index", "Sending the requested index back to the iPhone…"
+                elif phase == "comparing":
+                    self._state.mark("index_returned")
+                    phase, message = "finalizing", "Index returned. Waiting for the iPhone to finish…"
+                elif phase == "indexing":
+                    phase = "reindexing"
+            self._state.mark(phase)
+            if phase == "listing":
+                self._state.directory_requests += 1
+                if self._state.kept_files or self._state.discarded_files:
+                    self._state.last_activity = time.time()
+                    return
+                message = f"Sent {self._state.directory_requests:,} file lists to the iPhone. Waiting for changes…"
             if self._state.phase != phase:
                 self._append_log_unlocked(message)
             self._state.phase = phase
@@ -2010,6 +2114,7 @@ class USBSyncManager:
             if self._state.phase != "waiting_unlock":
                 self._append_log_unlocked(message)
             self._state.phase = "waiting_unlock"
+            self._state.mark("waiting_unlock")
             self._state.message = message
         if self._cancel_event.wait(5):
             raise asyncio.CancelledError()
@@ -2104,9 +2209,8 @@ class USBSyncManager:
                         or "chatstorage.sqlite" in rel_hint.lower()
                         or fid_now in CHATSTORAGE_FILE_IDS
                     ):
-                        label = f" ({Path(rel_hint).name})" if rel_hint and not pick else ""
                         self._append_log_unlocked(
-                            f"Kept {self._state.kept_files:,} WhatsApp file(s){label}; "
+                            f"Kept {self._state.kept_files:,} WhatsApp file(s); "
                             f"{self._state.discarded_files:,} other files skipped."
                         )
                 else:
@@ -2131,7 +2235,7 @@ class USBSyncManager:
                 if not self._state.kept_files and not self._state.discarded_files and clamped < 100:
                     if clamped > 0:
                         self._phase("preparing", "iPhone backup in progress. No incoming files yet.", clamped)
-                    elif self._state.phase not in ("sending", "sending_index", "comparing", "waiting_device"):
+                    elif self._state.phase not in ("sending", "sending_index", "comparing", "listing", "waiting_device"):
                         self._phase("waiting_device", "Waiting for the iPhone to send the first backup files…")
                     return
                 if clamped == 100:
@@ -2153,6 +2257,7 @@ class USBSyncManager:
 
             with self._lock:
                 self._state.phase = "connecting"
+                self._state.mark("connecting")
                 self._state.message = "Connecting to iPhone over USB..."
                 self._append_log_unlocked("Connecting to iPhone lockdown service over USB...")
 
@@ -2265,14 +2370,12 @@ class USBSyncManager:
                 virtual_stubs.clear()
                 if not full and device_dir.is_dir():
                     loaded = load_virtual_stubs(device_dir)
-                    if loaded:
-                        virtual_stubs.update(loaded)
-                        with self._lock:
-                            self._append_log_unlocked(
-                                f"Loaded {count_virtual_stubs(virtual_stubs):,} virtual non-WhatsApp manifest stubs "
-                                "for incremental sync."
-                            )
-                    elif (device_dir / "Manifest.db").is_file():
+                    # Older filtered backups could have a nonempty cache with
+                    # every file size missing. Repair it once before comparison.
+                    placeholders = loaded and not any(
+                        item["size"] for bucket in loaded.values() for item in bucket.values()
+                    )
+                    if (not loaded or placeholders) and (device_dir / "Manifest.db").is_file():
                         if is_ios_backup_encrypted(device_dir) and not pw_for_manifest:
                             with self._lock:
                                 self._append_log_unlocked(
@@ -2280,16 +2383,22 @@ class USBSyncManager:
                                     "to help reduce repeat transfers."
                                 )
                         else:
+                            if placeholders:
+                                with self._lock:
+                                    self._state.index_repair = True
+                                self._phase("indexing", "Restoring missing file sizes from the last backup…")
                             boot_cnt = bootstrap_virtual_stubs_from_manifest(
                                 device_dir, password=pw_for_manifest, chat_database_only=pick
                             )
                             if boot_cnt > 0:
-                                virtual_stubs.update(load_virtual_stubs(device_dir))
-                                with self._lock:
-                                    self._append_log_unlocked(
-                                        f"Prepared {boot_cnt:,} virtual non-WhatsApp manifest stubs "
-                                        "for incremental sync."
-                                    )
+                                loaded = load_virtual_stubs(device_dir)
+                    if loaded:
+                        virtual_stubs.update(loaded)
+                        with self._lock:
+                            self._state.index_entries = count_virtual_stubs(virtual_stubs)
+                            self._append_log_unlocked(
+                                f"Loaded {count_virtual_stubs(virtual_stubs):,} entries for incremental sync."
+                            )
 
                 pending: set[tuple[str, str]] = set()
                 # Augment backup_client.device_link so iOS sees virtual stubs during preflight & verification
@@ -2316,6 +2425,7 @@ class USBSyncManager:
                         raise asyncio.CancelledError()
                     if self._state.phase != "waiting_unlock":
                         self._state.phase = "waiting_passcode"
+                        self._state.mark("waiting_passcode")
                         self._state.message = (
                             "Waiting for iPhone confirmation (enter your iPhone passcode if prompted on your phone)..."
                         )
@@ -2344,7 +2454,6 @@ class USBSyncManager:
                     if previous is not None and previous == _pick_payload(device_dir):
                         raise _PickerNotice("No new WhatsApp database arrived. Reconnect the iPhone and retry.")
 
-                    self._observe_backup_mode(device_dir)
                     self._phase("indexing", "Transfer complete. Preparing the next incremental backup on this PC…")
                     # Persist updated virtual stubs and refresh exact Manifest.db sizes/mtimes for next run
                     if selected_file_ids is None and device_dir.is_dir():
@@ -2478,6 +2587,7 @@ class USBSyncManager:
                 self._state.kept_files = max(self._state.kept_files, int(snap["kept_files"]))
                 self._state.discarded_files = max(self._state.discarded_files, int(snap["discarded_files"]))
                 self._state.phase = snap["phase"]
+                self._state.mark(self._state.phase)
                 if self._state.phase == "streaming" and self._state.percent > 0:
                     self._state.message = (
                         f"Streaming WhatsApp backup: {self._state.percent:.1f}% "
@@ -2644,6 +2754,8 @@ class USBSyncManager:
 
             kind, src_path = find_staged_whatsapp_source(target_dir, udid, after_transfer=True)
             if src_path:
+                if kind == "itunes_backup":
+                    self._observe_backup_mode(src_path)
                 # A password or import failure can be retried without another USB transfer.
                 _write_checkpoint(target_dir, udid, b"media" if include_media else b"database")
                 with self._lock:
@@ -2687,8 +2799,8 @@ class USBSyncManager:
                 self._state.status = "completed"
                 self._state.phase = "completed"
                 self._state.percent = 100.0
-                self._state.kept_bytes = max(self._state.kept_bytes, report.kept_bytes)
-                self._state.discarded_files = max(self._state.discarded_files, report.discarded_files)
+                # The import report covers the entire backup, including reused files.
+                # Keep this USB run's counters separate through completion.
                 self._state.last_report = report.to_dict()
                 self._state.finished_at = time.time()
                 self._state.message = report.detail
@@ -2712,6 +2824,7 @@ class USBSyncManager:
                     self._state.message = "USB backup cancelled by user."
                     self._state.finished_at = self._state.finished_at or time.time()
                     return
+                self._state.failure_stage = self._state.phase
                 self._state.status = "error"
                 self._state.phase = "error"
                 if self._state.backup_saved:

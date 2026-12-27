@@ -166,6 +166,12 @@ Build the self-contained portable ZIP (`dist\WhatsAppVault-Windows-Portable.zip`
 makensis "/DAPP_VERSION=$((Get-Content -Raw version.txt).Trim())" installer\WhatsAppVault.nsi
 ```
 
+## Diagnosing a slow USB backup
+
+Use **Backup → Copy log** during or after a run. The report includes the app version, local start time, requested and confirmed mode, file counts and the time stages first began. It excludes chat text, file names, paths, device IDs, passwords and raw driver messages. If clipboard access is blocked, Vault selects the report for manual copying. Copy it before the next run or before quitting Vault.
+
+After the first index exchange, the iPhone can take several minutes to report changes. The timer measures the wait. The phone may request the index again while finishing the backup. Vault uses the final phone status to confirm the mode and reports local import and AI archive work separately.
+
 ## Security
 - Binds strictly to `127.0.0.1` on an ephemeral local port.
 - Authenticates browser sessions with a random launch token exchanged for an `HttpOnly; SameSite=Strict` cookie.

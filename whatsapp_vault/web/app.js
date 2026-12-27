@@ -120,8 +120,11 @@
         ta.style.opacity = "0";
         document.body.appendChild(ta);
         ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
+        try {
+          if (!document.execCommand("copy")) throw new Error("Manual copy needed");
+        } finally {
+          ta.remove();
+        }
       }
       if (btn) {
         const prev = btn.dataset.origLabel || btn.textContent;
@@ -133,8 +136,10 @@
         }, 1800);
       }
       showToast("Copied to clipboard.");
+      return true;
     } catch (_err) {
       showToast("Could not copy automatically — select the text manually.");
+      return false;
     }
   }
 
@@ -1056,6 +1061,8 @@
     el.textContent = fmtElapsed(endTs - state.usbStartedAt);
   }
 
+  let usbDiagnosticLog = "";
+
   function renderUsbState(st) {
     if (st.automation && !savingUsb) usbWindows = st.automation;
     const slot = st.staged_import ? $("staged-usb-progress")
@@ -1067,12 +1074,21 @@
     const missing = Number(report?.media_unavailable || 0);
     const progress = $("usb-progress-msg");
     let message = st.message || report?.detail || "Ready for USB backup.";
+    if (st.phase === "streaming" && st.transfer_mode === "incremental" && st.kept_files >= 1000) {
+      message = "The iPhone is sending a large transfer despite the request for changes only. Filtering files on this PC…";
+    }
     if (report?.detail && !message.includes(report.detail)) message += " " + report.detail;
     if (missing) message += " Check the source and preview attachments again to retry missing files.";
-    const waiting = ["waiting_device", "sending", "sending_index", "comparing"].includes(st.phase);
+    const waiting = ["waiting_device", "sending", "sending_index", "comparing", "listing", "returning_index", "finalizing"].includes(st.phase);
+    const comparing = st.index_sent_at && !st.first_files_at && ["waiting_device", "listing", "comparing"].includes(st.phase);
+    if (comparing) {
+      const elapsed = fmtElapsed(Date.now() / 1000 - st.index_sent_at);
+      message = "Index sent " + elapsed + " ago. Waiting for the iPhone to send changes.";
+      if (st.directory_requests) message += " File lists sent: " + st.directory_requests.toLocaleString() + ".";
+    }
     if (waiting && st.activity_age >= 15) {
       message += " Last USB update " + fmtElapsed(st.activity_age) + " ago.";
-      if (st.activity_age >= 60) message += " Check your iPhone for a prompt and keep it connected.";
+      if (st.activity_age >= 60) message += " Keep it connected and check for a prompt. This can take several minutes.";
     }
     progress.textContent = message;
     progress.classList.toggle("result-note", missing > 0);
@@ -1104,8 +1120,11 @@
       stopping: "Stopping",
       waiting_device: "Waiting for iPhone",
       sending_index: "Sending backup index",
+      returning_index: "Returning backup index",
+      reindexing: "Updating backup index",
       sending: "Sending data to iPhone",
       comparing: "Waiting for changes",
+      listing: "Checking file lists",
       updating: "Updating files",
       streaming: "Receiving files",
       moving: "Moving files",
@@ -1125,7 +1144,7 @@
     };
     const phaseKey = String(st.phase || st.status || "idle").toLowerCase();
     const badge = $("usb-phase-badge");
-    const phase = phaseLabels[phaseKey] || phaseKey;
+    const phase = comparing ? "Waiting for changes" : phaseLabels[phaseKey] || phaseKey;
     if (["archiving", "syncing"].includes(phaseKey)) {
       progress.textContent = "Import complete. You can browse Chats now. " + message;
       if (!state.usbChatsReady) markHistoryStale();
@@ -1175,20 +1194,26 @@
 
     const logEl = $("usb-live-log");
     const logDetails = $("usb-log-details");
-    const logs = Array.isArray(st.logs) ? st.logs.slice(-12) : [];
-    if (running || st.status === "error") {
-      logDetails.open = true;
+    usbDiagnosticLog = st.diagnostic_log || "";
+    $("usb-copy-log").classList.toggle("hidden", !usbDiagnosticLog);
+    const logs = Array.isArray(st.logs) ? st.logs : [];
+    const jobKey = String(st.started_at || (st.status === "idle" ? "idle" : "active"));
+    const newJob = logDetails.dataset.job !== jobKey;
+    if (newJob) {
+      logDetails.dataset.job = jobKey;
+      logDetails.open = running || st.status === "error";
+      $("usb-copy-manual").classList.add("hidden");
+      $("usb-copy-manual").value = "";
     }
-    if (logs.length) {
-      logEl.textContent = logs.join("\n");
-      logEl.scrollTop = logEl.scrollHeight;
-      $("usb-log-hint").textContent = logs.length + " event(s)";
-    } else if (st.status === "error" && st.message) {
-      logEl.textContent = "Error: " + st.message;
-      $("usb-log-hint").textContent = "Error details";
-    } else {
-      logEl.textContent = "Waiting to start USB backup…";
-      $("usb-log-hint").textContent = "Last 12 events";
+    const logText = logs.length ? logs.join("\n") : st.status === "error" && st.message
+      ? "Error: " + st.message : "Waiting to start USB backup…";
+    if (newJob || logEl.textContent !== logText) {
+      const follow = newJob || logEl.scrollHeight - logEl.clientHeight - logEl.scrollTop < 8;
+      const top = logEl.scrollTop;
+      logEl.textContent = logText;
+      logEl.scrollTop = follow ? logEl.scrollHeight : top;
+      $("usb-log-hint").textContent = logs.length ? (logs.length === 80 ? "Latest 80 events" :
+        logs.length + (logs.length === 1 ? " event" : " events")) : "";
     }
 
     protectedRefresh = running && st.pick_chats && st.protected_backup;
@@ -3044,6 +3069,16 @@
     });
 
     // Global 1-click Open Folder & Copy Path buttons
+    $("usb-copy-log").addEventListener("click", async (event) => {
+      const text = usbDiagnosticLog;
+      const manual = $("usb-copy-manual");
+      manual.classList.add("hidden");
+      if (text && !await copyTextWithFeedback(text, event.currentTarget)) {
+        manual.value = text;
+        manual.classList.remove("hidden");
+        manual.select();
+      }
+    });
     document.querySelectorAll("[data-open-folder]").forEach((b) => {
       b.addEventListener("click", () => openVaultFolder(b.dataset.openFolder));
     });

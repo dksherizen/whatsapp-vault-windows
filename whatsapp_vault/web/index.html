@@ -65,7 +65,7 @@
       <div class="sidebar-foot">
         <button id="update-open" class="theme-btn" type="button">Check for updates</button>
         <button id="theme-toggle" class="theme-btn" type="button">Dark mode</button>
-        <div class="foot-meta" id="sidebar-version">Offline · v1.10.4</div>
+        <div class="foot-meta" id="sidebar-version">Offline · v1.10.5</div>
       </div>
     </aside>
 
@@ -498,7 +498,12 @@
 
             <div id="backup-usb-progress" class="usb-progress-slot">
               <div class="progress-panel" id="usb-progress-panel">
-                <strong id="usb-step" class="hidden"></strong>
+                <div class="usb-step-row">
+                  <strong id="usb-step" class="hidden"></strong>
+                  <button type="button" id="usb-copy-log" class="btn btn-secondary btn-sm hidden"
+                    title="Copy timings and counts without chat text, names, file paths, device IDs or passwords">Copy log</button>
+                </div>
+                <textarea id="usb-copy-manual" class="hidden" aria-label="Backup log for manual copying" rows="6" readonly></textarea>
                 <div class="progress-head">
                   <span id="usb-progress-msg" role="status">Ready for USB backup.</span>
                   <div class="progress-head-right">
@@ -514,7 +519,7 @@
                   <span>Files discarded: <strong id="usb-discarded-files">0</strong></span>
                 </div>
                 <details class="quiet-details" id="usb-log-details">
-                  <summary>Live Transfer Log <span class="muted-text" id="usb-log-hint">Last 12 events</span></summary>
+                  <summary>Live Transfer Log <span class="muted-text" id="usb-log-hint"></span></summary>
                   <pre id="usb-live-log" class="usb-live-log">Waiting to start USB backup…</pre>
                 </details>
               </div>

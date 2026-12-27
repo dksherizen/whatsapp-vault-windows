@@ -298,7 +298,8 @@ def check_windows_usb(page):
 
 def check_backup_phases(page):
     job = dict(status="running", phase="comparing", percent=0, transfer_mode="incremental",
-               message="Index sent.", activity_age=75)
+               message="Index sent.", activity_age=75, index_sent_at=page.evaluate("Date.now()/1000-75"),
+               logs=["private-path"] * 50, diagnostic_log="Vault safe timeline")
     page.route("**/api/usb/status", lambda route: route.fulfill(json=job))
     page.click("[data-view=import]")
     step = page.locator("#usb-step")
@@ -307,11 +308,32 @@ def check_backup_phases(page):
     expect(step).to_contain_text("Incremental requested")
     expect(page.locator("#usb-progress-msg")).to_contain_text("Last USB update 01:15 ago")
     expect(pct).to_have_text("Working…")
-    job.update(phase="streaming", mode_confirmed=True, percent=30)
+    expect(page.locator("#usb-progress-msg")).to_contain_text("Waiting for the iPhone to send changes")
+    page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', {configurable: true,
+        value: {writeText: async text => {window.copiedBackup = text}}})""")
+    log = page.locator("#usb-live-log")
+    expect(log).to_be_visible()
+    log.evaluate("node => node.scrollTop = 0")
+    job["logs"].append("another private event")
+    expect(log).to_contain_text("another private event")
+    assert log.evaluate("node => node.scrollTop") == 0
+    page.click("#usb-log-details summary")
+    page.click("#usb-copy-log")
+    assert page.evaluate("window.copiedBackup") == "Vault safe timeline"
+    page.evaluate("() => { navigator.clipboard.writeText = async () => {throw new Error('denied')}; }")
+    page.click("#usb-copy-log")
+    expect(page.locator("#usb-copy-manual")).to_have_value("Vault safe timeline")
+    expect(page.locator("#usb-copy-manual")).to_be_visible()
+    page.evaluate("delete navigator.clipboard")
+    job.update(phase="streaming", kept_files=77000, percent=30)
+    expect(page.locator("#usb-progress-msg")).to_contain_text("large transfer")
+    expect(log).not_to_be_visible()
+    expect(step).to_contain_text("Incremental requested")
+    job.update(phase="verifying", mode_confirmed=True)
     expect(step).to_contain_text("Incremental backup")
-    job.update(transfer_mode="full", full_reason="iPhone switched to a full transfer")
+    job.update(transfer_mode="full", full_reason="iPhone reported a full backup after a request for changes")
     expect(step).to_contain_text("Full backup")
-    expect(step).to_contain_text("iPhone switched to a full transfer")
+    expect(step).to_contain_text("iPhone reported a full backup")
     expect(step).not_to_contain_text("Incremental requested")
     job.update(phase="moving", percent=50, message="Moving backup files into place: 100 of 200")
     expect(step).to_contain_text("Moving files")
