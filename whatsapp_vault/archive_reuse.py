@@ -1,105 +1,163 @@
-"""Private, reproducible checks for reusing live archive pages.
-
-The shared directory and its manifest are untrusted. A receipt in the private
-vault binds an ordered source projection to its exact generated files. Verify
-the bytes of those files separately before reusing them. No message, path or
-source fingerprint is added to the shared manifest.
-"""
+"""Private month summaries and publication receipts for incremental live archives."""
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
-from typing import Any
+import json
+from datetime import datetime, timezone
 
-from . import __version__
+# Bump on a change to the page format, independent of the desktop app version.
+_FORMAT = 2
 
 
-@dataclass
-class _Group:
-    inputs: Any = field(default_factory=hashlib.sha256)
-    paths: list[str] = field(default_factory=list)
-    first: float = 0
-    last: float = 0
-    count: int = 0
+def _digest(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-    def receipt(self, hashes: dict[str, str]) -> str:
-        # Use only paths derived from the current snapshot. Never follow a
-        # path supplied by a previous state file or a different machine.
-        digest = self.inputs.copy()
-        for path in self.paths:
-            value = hashes.get(path)
-            if not isinstance(value, str) or len(value) != 64 or not value.isascii():
-                return ""
-            digest.update(path.encode())
-            digest.update(b"\x00" + value.encode())
-        return digest.hexdigest()
+
+def month_bounds(month):
+    y, m = map(int, month.split("-"))
+    start = datetime(y, m, 1, tzinfo=timezone.utc)
+    end = datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=timezone.utc)
+    # Python datetimes round to microseconds. Include the boundary rows and
+    # check their rendered month before emitting them.
+    return start.timestamp() - 0.000001, end.timestamp()
 
 
 class ArchiveReuse:
-    def __init__(self, saved: str, previous: dict[str, str], filtered: bool) -> None:
-        self._saved = set(saved.splitlines()) if previous else set()
-        self._previous = previous
-        self._format = f"live-pages-v1:{__version__}:{filtered}\n".encode()
-        self.months: dict[str, _Group] = {}
-        self.media: dict[int, _Group] = {}
-        self.reused: dict[str, str] = {}
-        self.months_reused = 0
-        self.messages_reused = 0
+    def __init__(self, saved, previous, filtered, cache=""):
+        self.previous = previous
+        self.filtered = filtered
+        self.months_reused = self.messages_reused = 0
+        self.reused = {}
+        self.dirty = {}
+        self.old = {}
+        self.data = {"format": _FORMAT, "filtered": filtered, "months": {}}
+        self.media = {}
+        self.stamps = {}
+        self.old_stamps = {}
+        if not (saved and previous and cache):
+            return
+        try:
+            cached = json.loads(cache)
+            # A private receipt binds both the summary and the exact public
+            # path/hash map. Never restore metadata supplied by a sync client.
+            if (cached["format"] == _FORMAT and cached["filtered"] == filtered
+                    and saved == self._receipts(cached, previous)):
+                self.old = cached
+                self.old_stamps = cached.get("stamps", {})
+        except (TypeError, KeyError, ValueError, RecursionError):
+            pass
 
-    @property
-    def reviewing(self) -> bool:
-        return bool(self._saved)
+    def _receipts(self, data, hashes):
+        binding = _digest([data, hashes])
+        return "\n".join(_digest([binding, k]) for k in sorted(data["months"]) or ["empty"])
 
-    def observe(self, month: str, month_file: str, chat: dict, message: dict) -> None:
-        """Include every SQL column, including the resolved reply and enrichment.
+    def receipts(self, hashes):
+        self.data["stamps"] = self.stamps
+        return self._receipts(self.data, hashes)
 
-        SQLite returns only scalar Python values. A tuple representation with
-        escaped newlines preserves field types and boundaries. A change in the
-        query column order or Python representation safely causes a rebuild.
-        """
-        record = repr(tuple(message.values())).encode() + b"\n"
-        group = self.months.get(month)
-        if group is None:
-            group = self.months[month] = _Group(paths=[month_file], first=message["timestamp"])
-            group.inputs.update(self._format)
-        if month not in chat["months"]:
-            group.paths.extend((f"{chat['folder_path']}/{month}.csv", f"Chats/{chat['slug']}/{month}.md"))
-            group.inputs.update(_chat_identity(chat))
-        group.last = message["timestamp"]
-        group.count += 1
-        group.inputs.update(record)
-        if message["media_sha256"]:
-            cid = chat["chat_id"]
-            media = self.media.get(cid)
-            if media is None:
-                media = self.media[cid] = _Group(paths=[f"Chats/{chat['slug']}/Media.md"])
-                media.inputs.update(self._format + _chat_identity(chat))
-            media.inputs.update(record)
+    def cache(self):
+        return json.dumps(self.data, separators=(",", ":"), sort_keys=True)
 
-    def _reuse(self, group: _Group) -> bool:
-        signature = group.receipt(self._previous)
-        if not signature or signature not in self._saved:
-            return False
-        self.reused.update((path, self._previous[path]) for path in group.paths)
-        return True
+    def prepare(self, stats, versions):
+        ids = {str(cid): _digest([s["jid"], s["chat_name"], s["chat_type"], s["slug"]])
+               for cid, s in stats.items()}
+        self.data.update(ids=ids, versions=versions)
+        if not self.old or "!" in versions:
+            self.old = {}
+            return
+        old_ids = self.old["ids"]
+        changed = {cid for cid in ids.keys() | old_ids.keys() if ids.get(cid) != old_ids.get(cid)}
+        # An existing, newly included chat may predate version tracking.
+        # The caller adds its historic months from the same pinned snapshot.
+        old_versions = self.old["versions"]
+        for month in old_versions.keys() | versions.keys() | self.old["months"].keys():
+            before, after = old_versions.get(month, {}), versions.get(month, {})
+            dirty = {cid for cid in before.keys() | after.keys() if before.get(cid) != after.get(cid)}
+            dirty.update(changed.intersection(self.old["months"].get(month, {})))
+            if dirty:
+                self.dirty[month] = dirty
+        return ids.keys() - old_ids.keys()
 
-    def changed(self) -> tuple[list[tuple[float, float]], set[int]]:
-        """Return inclusive timestamp ranges and independent per-chat media indexes."""
-        ranges = []
-        for group in self.months.values():
-            if self._reuse(group):
+    def changed(self):
+        if not self.old:
+            return None
+        for month, parts in self.old["months"].items():
+            if month not in self.dirty:
+                self.data["months"][month] = parts
                 self.months_reused += 1
-                self.messages_reused += group.count
-            else:
-                ranges.append((group.first, group.last))
-        return ranges, {cid for cid, group in self.media.items() if not self._reuse(group)}
+                self.messages_reused += sum(p["count"] for p in parts.values())
+        return sorted(self.dirty)
 
-    def receipts(self, hashes: dict[str, str]) -> str:
-        values = [g.receipt(hashes) for groups in (self.months, self.media) for g in groups.values()]
-        if not all(values):
-            raise RuntimeError("Some generated archive pages are missing. Refresh the archive again.")
-        return "\n".join(sorted(values))
+    def observe(self, month, row, message):
+        cid = str(message["chat_id"])
+        parts = self.data["months"].setdefault(month, {})
+        if cid not in parts:
+            parts[cid] = dict(count=0, first=row[0], names=set(), media=0, links=0, enriched=0, shas={})
+        part = parts[cid]
+        part["count"] += 1
+        part["last"] = row[0]
+        if row[6]:
+            part["names"].add(row[6])
+        sha = message["media_sha256"]
+        if sha:
+            part["media"] += 1
+            part["links"] += bool(message["media_rel_path"])
+            if row[-2]:
+                part["enriched"] += 1
+                kind = (message["kind"] or "").lower()
+                if kind in ("voice", "image", "document"):
+                    part["shas"].setdefault(kind, set()).add(sha)
+            key = month, cid
+            if key not in self.media:
+                self.media[key] = hashlib.sha256()
+            self.media[key].update(repr(tuple(message.values())).encode() + b"\n")
 
+    def _keep(self, path):
+        self.reused[path] = self.previous[path]
 
-def _chat_identity(chat: dict) -> bytes:
-    return repr((chat["chat_id"], chat["jid"], chat["chat_name"], chat["chat_type"], chat["slug"])).encode() + b"\n"
+    def summarize(self, stats):
+        months, enriched = [], {"voice": set(), "image": set(), "document": set()}
+        refs = 0
+        changed_media = set()
+        for month, parts in sorted(self.data["months"].items()):
+            path = f"by-month/{month[:4]}/{month}.csv"
+            entry = dict(month=month, message_count=0, chat_count=len(parts), media_count=0, file_path=path)
+            months.append(entry)
+            if self.old and month not in self.dirty:
+                self._keep(path)
+            for cid, part in parts.items():
+                st = stats[int(cid)]
+                if isinstance(part["names"], set):
+                    part["names"] = sorted(part["names"])
+                    part["shas"] = {k: sorted(v) for k, v in part["shas"].items()}
+                    if part["media"]:
+                        part["media_hash"] = self.media[month, cid].hexdigest()
+                if self.old and cid not in self.dirty.get(month, ()):
+                    self._keep(f"{st['folder_path']}/{month}.csv")
+                    self._keep(f"Chats/{st['slug']}/{month}.md")
+                st["months"].add(month)
+                st["first_iso"] = st["first_iso"] or part["first"]
+                st["last_iso"] = part["last"]
+                st["participants"].update(part["names"])
+                st["message_count"] += part["count"]
+                st["media_count"] += part["media"]
+                entry["message_count"] += part["count"]
+                entry["media_count"] += part["links"]
+                refs += part["enriched"]
+                for kind, shas in part["shas"].items():
+                    enriched[kind].update(shas)
+        if self.old:
+            for month, dirty in self.dirty.items():
+                for cid in dirty:
+                    old = self.old["months"].get(month, {}).get(cid, {})
+                    new = self.data["months"].get(month, {}).get(cid, {})
+                    if (old.get("media_hash") != new.get("media_hash")
+                            or self.data["ids"].get(cid) != self.old["ids"].get(cid)):
+                        changed_media.add(int(cid))
+            changed_media = {cid for cid in changed_media if cid in stats and stats[cid]["media_count"]}
+            for cid, st in stats.items():
+                if st["media_count"] and cid not in changed_media:
+                    self._keep(f"Chats/{st['slug']}/Media.md")
+        first = min((s["first_iso"] for s in stats.values() if s["first_iso"]), default="")
+        last = max((s["last_iso"] for s in stats.values()), default="")
+        return (months, stats, enriched, refs, first, last), changed_media

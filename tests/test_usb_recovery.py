@@ -528,3 +528,32 @@ def test_index_exchange_is_not_incoming_file_progress(manager, phone, monkeypatc
 
     monkeypatch.setattr(sys.modules["pymobiledevice3.services.mobilebackup2"], "Mobilebackup2Service", Service)
     assert run(manager)["status"] == "completed"
+
+
+def test_session_list_cache_and_phone_waits(manager, tmp_path):
+    async def respond(*args, **kwargs):
+        pass
+
+    dl = SimpleNamespace(root_path=tmp_path, status_response=respond, _dl_handlers={},
+                         preserve_file=lambda *args: True, cleanup_discarded_files=lambda: None)
+    usb.attach_virtual_stubs_to_device_link(dl, "PHONE", {}, manager._phase, manager._usb_timing)
+    dl.cleanup_discarded_files()
+    job = manager._state
+    assert "finalizing" not in job.milestones
+    job.status = "running"
+    manager._phase("comparing", "sent")
+    manager._usb_timing("wait", 3)
+    listing = dl._dl_handlers["DLContentsOfDirectory"]
+    for _ in range(2):
+        asyncio.run(listing(["DLContentsOfDirectory", "PHONE/ab"]))
+    assert job.list_hits == 1
+    dl.preserve_file("PHONE/ab/file", "file")
+    asyncio.run(listing(["DLContentsOfDirectory", "PHONE/ab"]))
+    assert job.list_hits == 1
+    manager._phase("streaming", "files")
+    manager._phase("sending_index", "return")
+    manager._phase("comparing", "returned")
+    manager._usb_timing("wait", 7)
+    log = manager.get_state()["diagnostic_log"]
+    assert "during comparison: 3.00s" in log and "After index return: 7.00s" in log
+    assert log.index("Index sent") < log.index("Index returned")

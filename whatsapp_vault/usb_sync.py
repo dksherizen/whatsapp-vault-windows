@@ -385,6 +385,7 @@ def attach_virtual_stubs_to_device_link(
     device_udid: str,
     virtual_stubs: dict[str, dict[str, dict[str, Any]]],
     progress: Optional[Callable[[str, str, float], None]] = None,
+    timing: Optional[Callable[[str, float], None]] = None,
 ) -> None:
     """Augment a pymobiledevice3 DeviceLink instance with zero-disk virtual manifest stubs.
 
@@ -394,6 +395,27 @@ def attach_virtual_stubs_to_device_link(
     root_path = Path(getattr(dl, "root_path")).resolve()
     device_dir = (root_path / device_udid).resolve() if device_udid else root_path
     hidden_names = {VIRTUAL_STUBS_FILENAME, VIRTUAL_STUBS_FILENAME + ".tmp"}
+    # Cache only hash-bucket responses within this connected session. Reuse
+    # ends on a write, including the first incoming file of a new snapshot.
+    listings = {}
+    cached_entries = 0
+    incoming = False
+
+    def invalidate():
+        nonlocal cached_entries
+        listings.clear()
+        cached_entries = 0
+
+    receive = getattr(dl, "receive_message", None)
+    if timing and callable(receive):
+        async def timed_receive():
+            start = time.monotonic()
+            try:
+                return await receive()
+            finally:
+                timing("wait", time.monotonic() - start)
+
+        dl.receive_message = timed_receive
 
     def _remove_stub(bucket: str, fid: str) -> Optional[dict[str, Any]]:
         bmap = virtual_stubs.get(bucket)
@@ -414,6 +436,10 @@ def attach_virtual_stubs_to_device_link(
     orig_preserve = getattr(dl, "preserve_file", None)
     if callable(orig_preserve):
         def _wrapped_preserve(file_name: str, device_name: str) -> bool:
+            nonlocal incoming
+            incoming = True
+            if listings:
+                invalidate()
             keep = bool(orig_preserve(file_name, device_name))
             bf = _extract_bucket_and_fid(file_name, device_udid)
             if bf:
@@ -430,12 +456,20 @@ def attach_virtual_stubs_to_device_link(
     index_sent = False
 
     async def _wrapped_contents_of_directory(message: Any) -> None:
+        nonlocal cached_entries
+        started = time.monotonic()
         data: dict[str, dict[str, Any]] = {}
         rel_target = str(message[1])
         target = _resolve_dl_path(root_path, rel_target)
-        target_res = target.resolve()
+        target_res = target
+        bucket = target.name.lower() if target.parent == device_dir and _HEX2_RE.fullmatch(target.name.lower()) else ""
+        stamp = target.stat().st_mtime_ns if bucket and target.is_dir() else None
+        cached = listings.get(bucket)
+        hit = bool(cached and cached[0] == stamp)
 
-        if target.is_dir():
+        if hit:
+            data = cached[1]
+        elif target.is_dir():
             with os.scandir(target) as entries:
                 for entry in entries:
                     if entry.name in hidden_names:
@@ -466,7 +500,7 @@ def attach_virtual_stubs_to_device_link(
                         "DLFileModificationDate": now_dt,
                     }
         # Inject virtual non-WhatsApp file stubs when iOS lists <udid>/<xx>
-        elif target_res.parent == device_dir and _HEX2_RE.fullmatch(target_res.name.lower()):
+        elif bucket and not hit:
             bkey = target_res.name.lower()
             for fid, meta in virtual_stubs.get(bkey, {}).items():
                 if fid in data:
@@ -479,7 +513,14 @@ def attach_virtual_stubs_to_device_link(
                     "DLFileModificationDate": mod_dt,
                 }
 
+            if cached_entries + len(data) <= 200_000:
+                listings[bucket] = (stamp, data)
+                cached_entries += len(data)
+        ready = time.monotonic()
         await dl.status_response(0, status_dict=data)
+        if timing:
+            timing("list_hit" if hit else "list_build", ready - started)
+            timing("list_send", time.monotonic() - ready)
         if progress:
             progress("listing", "Sent the requested file list to the iPhone…", 0)
 
@@ -497,16 +538,20 @@ def attach_virtual_stubs_to_device_link(
             progress("sending_index" if manifest else "sending",
                      "Sending the previous backup index to the iPhone…" if manifest
                      else "Sending requested backup data to the iPhone…", 0)
+        start = time.monotonic()
         await orig_download(message)
+        if timing and manifest:
+            timing("index_send", time.monotonic() - start)
         index_sent = index_sent or manifest
         if progress:
-            progress("comparing" if index_sent else "waiting_device",
+            progress("comparing" if manifest else "waiting_device",
                      "Index sent. Waiting for the iPhone to report changes…" if index_sent
                      else "Waiting for the next iPhone backup operation…", 0)
 
     orig_remove_items = getattr(dl, "remove_items", None)
 
     async def _wrapped_remove_items(message: Any) -> None:
+        invalidate()
         if progress:
             progress("updating", "Applying file removals requested by the iPhone…", 0)
         for rel in message[1]:
@@ -530,6 +575,7 @@ def attach_virtual_stubs_to_device_link(
     orig_move_items = getattr(dl, "move_items", None)
 
     async def _wrapped_move_items(message: Any) -> None:
+        invalidate()
         items = message[1]
         virtual_moves: list[tuple[str, str, Optional[dict[str, Any]]]] = []
         disk_dsts: list[str] = []
@@ -590,6 +636,7 @@ def attach_virtual_stubs_to_device_link(
     orig_copy_item = getattr(dl, "copy_item", None)
 
     async def _wrapped_copy_item(message: Any) -> None:
+        invalidate()
         src = str(message[1])
         dst = str(message[2])
         src_path = _resolve_dl_path(root_path, src)
@@ -619,6 +666,12 @@ def attach_virtual_stubs_to_device_link(
     orig_cleanup = getattr(dl, "cleanup_discarded_files", None)
     if callable(orig_cleanup):
         def _wrapped_cleanup() -> None:
+            invalidate()
+            # The driver also invokes cleanup on a locked-phone rejection.
+            # No files arrived, so keep the previous index and stage intact.
+            if not incoming and not getattr(dl, "_discarded_files", ()):
+                orig_cleanup()
+                return
             if progress:
                 progress("cleanup", "Removing temporary files excluded from the backup…", 0)
             for rel_p in list(getattr(dl, "_discarded_files", ())):
@@ -1329,6 +1382,9 @@ class USBJobState:
     logs: list[str] = field(default_factory=list)
     milestones: dict[str, float] = field(default_factory=dict)
     directory_requests: int = 0
+    list_hits: int = 0
+    timings: dict[str, float] = field(default_factory=dict)
+    archive_counts: tuple[int, int, int, int] | None = None
     index_entries: int = 0
     index_repair: bool = False
     failure_stage: str = ""
@@ -1374,6 +1430,19 @@ class USBJobState:
                 first = self.milestones.get("streaming")
                 lines.append(f"After index to {'first files' if first else 'current stage'}: "
                              f"{max(0, int((first or now) - sent))}s")
+            t = self.timings
+            if t:
+                lines.extend([
+                    f"File lists: {self.list_hits} reused | Build: {t.get('list_build',0):.2f}s | "
+                    f"Send: {t.get('list_send',0):.2f}s",
+                    f"Index send: {t.get('index_send',0):.2f}s | Return: {t.get('index_return',0):.2f}s",
+                    f"Waiting for USB commands during comparison: {t.get('compare_wait',0):.2f}s | "
+                    f"After index return: {t.get('final_wait',0):.2f}s",
+                ])
+        if self.archive_counts:
+            total, reused, messages, written = self.archive_counts
+            lines.append(f"AI archive: {total-reused} of {total} months updated | "
+                         f"{messages} messages reused | {written} files written")
         if self.last_activity and self.status in ("running", "importing"):
             lines.append(f"Last activity: {max(0, int(now-self.last_activity))}s ago")
             if self.percent > 0:
@@ -1414,6 +1483,8 @@ class USBJobState:
             "logs": self.logs[-80:],
             "diagnostic_log": self.diagnostic_log(),
             "directory_requests": self.directory_requests,
+            "list_hits": self.list_hits,
+            "index_returned_at": self.milestones.get("index_returned"),
             "index_sent_at": self.milestones.get("comparing"),
             "first_files_at": self.milestones.get("streaming"),
         }
@@ -2018,14 +2089,34 @@ class USBSyncManager:
                 continue
         return max(candidates, key=lambda row: row[:2])[2] if candidates else requested
 
+    def _usb_timing(self, task: str, seconds: float) -> None:
+        with self._lock:
+            marks = self._state.milestones
+            if task == "wait":
+                if "index_returned" in marks:
+                    task = "final_wait"
+                elif "comparing" in marks and "streaming" not in marks:
+                    task = "compare_wait"
+                else:
+                    return
+            elif task == "list_hit":
+                self._state.list_hits += 1
+                task = "list_build"
+            elif task == "index_send" and "streaming" in marks:
+                task = "index_return"
+            t = self._state.timings
+            t[task] = t.get(task, 0.0) + seconds
+
     def _phase(self, phase: str, message: str, percent: float = 0.0) -> None:
         with self._lock:
             if self._state.phase == "stopping":
                 return
+            if phase == "waiting_device" and "comparing" in self._state.milestones and "streaming" not in self._state.milestones:
+                phase, message = "comparing", "Index sent. Waiting for the iPhone to report changes…"
             if "streaming" in self._state.milestones:
                 if phase == "sending_index":
                     phase, message = "returning_index", "Sending the requested index back to the iPhone…"
-                elif phase == "comparing":
+                elif phase == "comparing" and "returning_index" in self._state.milestones:
                     self._state.mark("index_returned")
                     phase, message = "finalizing", "Index returned. Waiting for the iPhone to finish…"
                 elif phase == "indexing":
@@ -2232,8 +2323,8 @@ class USBSyncManager:
                 return
             with self._lock:
                 self._state.last_activity = time.time()
-                if not self._state.kept_files and not self._state.discarded_files and clamped < 100:
-                    if clamped > 0:
+                if not self._state.kept_files and not self._state.discarded_files:
+                    if 0 < clamped < 100 and "comparing" not in self._state.milestones:
                         self._phase("preparing", "iPhone backup in progress. No incoming files yet.", clamped)
                     elif self._state.phase not in ("sending", "sending_index", "comparing", "listing", "waiting_device"):
                         self._phase("waiting_device", "Waiting for the iPhone to send the first backup files…")
@@ -2409,7 +2500,8 @@ class USBSyncManager:
                     async def _wrapped_device_link(*dl_args: Any, **dl_kwargs: Any):
                         async with orig_device_link(*dl_args, **dl_kwargs) as dl:
                             if actual_udid and selected_file_ids is None:
-                                attach_virtual_stubs_to_device_link(dl, actual_udid, virtual_stubs, self._phase)
+                                attach_virtual_stubs_to_device_link(dl, actual_udid, virtual_stubs, self._phase,
+                                                                    self._usb_timing)
                             if pick:
                                 _track_pick_receipts(dl, pending)
                             if checkpoint_pending:
@@ -2458,8 +2550,7 @@ class USBSyncManager:
                     # Persist updated virtual stubs and refresh exact Manifest.db sizes/mtimes for next run
                     if selected_file_ids is None and device_dir.is_dir():
                         try:
-                            if virtual_stubs:
-                                save_virtual_stubs(device_dir, virtual_stubs)
+                            refreshed = 0
                             if (device_dir / "Manifest.db").is_file() and (
                                 not is_ios_backup_encrypted(device_dir) or pw_for_manifest
                             ):
@@ -2471,6 +2562,8 @@ class USBSyncManager:
                                         self._append_log_unlocked(
                                             f"Indexed {refreshed:,} virtual manifest stubs for incremental syncs."
                                         )
+                            if not refreshed and virtual_stubs:
+                                save_virtual_stubs(device_dir, virtual_stubs)
                         except Exception:
                             pass
                 finally:
@@ -2799,6 +2892,12 @@ class USBSyncManager:
                 self._state.status = "completed"
                 self._state.phase = "completed"
                 self._state.percent = 100.0
+                if isinstance(self.last_import_hooks, dict):
+                    summary = self.last_import_hooks.get("ai_archive")
+                    if isinstance(summary, dict):
+                        self._state.archive_counts = tuple(int(summary.get(k, 0)) for k in (
+                            "months_total", "months_reused", "messages_reused", "files_written"
+                        ))
                 # The import report covers the entire backup, including reused files.
                 # Keep this USB run's counters separate through completion.
                 self._state.last_report = report.to_dict()

@@ -1086,6 +1086,10 @@
       message = "Index sent " + elapsed + " ago. Waiting for the iPhone to send changes.";
       if (st.directory_requests) message += " File lists sent: " + st.directory_requests.toLocaleString() + ".";
     }
+    if (st.phase === "finalizing" && st.index_returned_at) {
+      message = "Index returned " + fmtElapsed(Date.now() / 1000 - st.index_returned_at) +
+        " ago. Waiting for the iPhone to finish.";
+    }
     if (waiting && st.activity_age >= 15) {
       message += " Last USB update " + fmtElapsed(st.activity_age) + " ago.";
       if (st.activity_age >= 60) message += " Keep it connected and check for a prompt. This can take several minutes.";

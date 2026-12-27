@@ -343,6 +343,49 @@ class InsertResult:
     message_id: Optional[int] = None
 
 
+def _archive_tracking_sql() -> str:
+    """Track mutations in the same transaction as the data, including sync and direct SQL."""
+    sql = """
+    CREATE TABLE IF NOT EXISTS archive_versions(
+        chat_id INTEGER NOT NULL, month TEXT NOT NULL, revision INTEGER NOT NULL,
+        PRIMARY KEY(chat_id, month)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_messages_replies ON messages(chat_id,reply_to_external_id)
+        WHERE reply_to_external_id IS NOT NULL;
+    """
+
+    def touch(cid, ts, source=""):
+        # SQLite's datetime functions round fractional seconds to milliseconds.
+        # Use whole UTC seconds so 23:59:59.9999 stays in the correct month.
+        second = f"(CAST({ts} AS INTEGER) - ({ts} < CAST({ts} AS INTEGER)))"
+        return f"""
+            INSERT INTO archive_versions(chat_id,month,revision)
+            SELECT {cid}, COALESCE(strftime('%Y-%m', {second}, 'unixepoch'), '!'), 1 {source}
+            ON CONFLICT(chat_id,month) DO UPDATE SET revision=revision+1;
+        """
+
+    for table, fields in (
+        ("messages", "id chat_id timestamp external_id sender_name from_me body media_caption message_type "
+                     "reply_preview reply_to_external_id reactions_json media_sha256"),
+        ("media", "sha256 rel_path mime_type size_bytes"),
+        ("media_enrichments", "sha256 kind status summary transcript extracted_text"),
+    ):
+        for event, sides in (("INSERT", ["new"]), ("DELETE", ["old"]), ("UPDATE", ["old", "new"])):
+            condition = ""
+            if event == "UPDATE":
+                condition = " WHEN " + " OR ".join(f"old.{col} IS NOT new.{col}" for col in fields.split())
+            sql += f"CREATE TRIGGER IF NOT EXISTS archive_{table}_{event} AFTER {event} ON {table}{condition} BEGIN "
+            for side in sides:
+                if table == "messages":
+                    sql += touch(f"{side}.chat_id", f"{side}.timestamp")
+                    sql += touch("chat_id", "timestamp", f"FROM messages WHERE chat_id={side}.chat_id "
+                                 f"AND reply_to_external_id={side}.external_id")
+                else:
+                    sql += touch("chat_id", "timestamp", f"FROM messages WHERE media_sha256={side}.sha256")
+            sql += " END;\n"
+    return sql
+
+
 class VaultDB:
     """Thread-safe local SQLite + FTS5 archive manager."""
 
@@ -376,6 +419,7 @@ class VaultDB:
     def _init_schema(self) -> None:
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
+            self._conn.executescript(_archive_tracking_sql())
             # Replace the original unconditional update trigger in one transaction.
             # The indexed data is unchanged, so no rebuild or version flag is needed.
             trigger = self._conn.execute(
@@ -1079,7 +1123,7 @@ class VaultDB:
                 yield chats, messages
 
     @contextmanager
-    def archive_queries(self, allowed_chat_ids: Optional[Iterable[int]]):
+    def archive_queries(self, allowed_chat_ids: Optional[Iterable[int]], *, revisions=None):
         """Repeat a range or media query on the same committed revision as the input scan."""
         with self._archive_reader(allowed_chat_ids) as conn:
             chats = [dict(row) for row in conn.execute("""
@@ -1087,6 +1131,11 @@ class VaultDB:
                 FROM chats c JOIN selected_chats sc ON sc.id = c.id
                 ORDER BY c.pinned DESC, c.last_message_ts DESC, c.id DESC
             """)]
+            if revisions is not None:
+                for cid, month, revision in conn.execute(
+                    "SELECT v.chat_id,v.month,v.revision FROM archive_versions v JOIN selected_chats s ON v.chat_id=s.id"
+                ):
+                    revisions.setdefault(month, {})[str(cid)] = revision
             message_sql = """
                 SELECT m.id, m.chat_id, m.timestamp, m.external_id, m.sender_name,
                        m.from_me, m.body, m.media_caption, m.message_type,
@@ -1110,7 +1159,7 @@ class VaultDB:
                     conn.execute("CREATE TEMP TABLE IF NOT EXISTS media_chats(id INTEGER PRIMARY KEY)")
                     conn.execute("DELETE FROM temp.media_chats")
                     conn.executemany("INSERT INTO temp.media_chats VALUES (?)", ((cid,) for cid in media_chats))
-                    sql += " JOIN temp.media_chats mc ON mc.id = m.chat_id WHERE m.media_sha256 IS NOT NULL"
+                    sql += " WHERE m.chat_id IN (SELECT id FROM temp.media_chats) AND m.media_sha256 IS NOT NULL"
                 elif bounds is not None:
                     sql += " WHERE m.timestamp BETWEEN ? AND ?"
                 sql += " ORDER BY m.timestamp, m.id"
@@ -1125,6 +1174,11 @@ class VaultDB:
                             row["media_mime_type"] = base_media_type(row["media_mime_type"])
                         yield row
 
+            def chat_times(cid):
+                for row in conn.execute("SELECT timestamp FROM messages WHERE chat_id=?", (cid,)):
+                    yield row[0]
+
+            read_messages.chat_times = chat_times
             yield chats, read_messages
 
     def iter_archive_messages(self, chat_ids: Iterable[int]) -> Iterator[dict[str, Any]]:

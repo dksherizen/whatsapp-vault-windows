@@ -126,3 +126,35 @@ def test_index_timestamp_tracks_content_across_refreshes(tmp_path, monkeypatch):
         assert changed.updated_at == now
     finally:
         db.close()
+
+
+def test_automatic_refresh_reads_only_changed_month(tmp_path, monkeypatch):
+    import whatsapp_vault.ai_archive as archive
+
+    db = VaultDB(tmp_path / "vault.db")
+    root = tmp_path / "ai-archive"
+    try:
+        for i, stamp in enumerate([1736942400, 1739620800]):
+            db.insert_message(chat_jid="example@g.us", timestamp=stamp, body="before", external_id=str(i))
+        build_ai_archive(db, root, automatic=True)
+        reads = []
+        original = archive.message_csv_row
+
+        def record(message, chat):
+            reads.append(message["timestamp"])
+            return original(message, chat)
+
+        monkeypatch.setattr(archive, "message_csv_row", record)
+        assert build_ai_archive(db, root, automatic=True).months_reused == 2
+        assert reads == []
+        with db._conn:
+            db._conn.execute("UPDATE messages SET body='after' WHERE external_id='1'")
+        assert build_ai_archive(db, root, automatic=True).months_reused == 1
+        assert reads == [1739620800]
+        page = root / "by-month/2025/2025-02.csv"
+        assert b"after" in page.read_bytes()
+        page.write_bytes(b"broken")
+        build_ai_archive(db, root, automatic=True)
+        assert b"after" in page.read_bytes()
+    finally:
+        db.close()

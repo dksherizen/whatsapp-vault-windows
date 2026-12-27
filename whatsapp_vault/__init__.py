@@ -15,7 +15,7 @@ def _load_version() -> str:
     try:
         return metadata.version("whatsapp-vault")
     except metadata.PackageNotFoundError:
-        return "1.10.5"
+        return "1.10.6"
 
 
 __version__ = _load_version()

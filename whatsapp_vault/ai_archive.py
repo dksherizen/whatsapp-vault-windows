@@ -13,13 +13,14 @@ import tempfile
 import time
 import uuid
 from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from . import ai_markdown as md
-from .archive_reuse import ArchiveReuse
+from .archive_reuse import ArchiveReuse, month_bounds
 from .db import VaultDB, format_media_ai_text
 from .media import valid_media_path
 
@@ -215,8 +216,11 @@ class _MessageFiles:
         if self.pending_bytes >= _CSV_BUFFER_BYTES:
             self.flush()
 
-    def add(self, month_file: str, chat: dict, row: list[Any], message: dict, *, with_media: bool = True) -> None:
+    def add(self, month_file: str, chat: dict, row: list[Any], message: dict, *, with_media: bool = True, global_only: bool = False) -> None:
         month = row[0][:7]
+        if global_only:
+            self._csv(month_file, chat, row, True)
+            return
         title = chat["chat_name"]
         folder = f"Chats/{chat['slug']}"
         page = f"{folder}/{month}.md"
@@ -237,12 +241,16 @@ class _MessageFiles:
             if self.media_root is None:
                 row[_MEDIA_PATH] = ""
 
+        self._csv(month_file, chat, row, False)
+
+    def _csv(self, month_file, chat, row, global_only):
         self.line.seek(0)
         self.line.truncate()
         self.writer.writerow(map(spreadsheet_text, row))
         data = self.line.getvalue().encode("utf-8")
         self._append(month_file, data, self.header)
-        self._append(f"{chat['folder_path']}/{month}.csv", data, self.header)
+        if not global_only:
+            self._append(f"{chat['folder_path']}/{row[0][:7]}.csv", data, self.header)
         if self.pending_bytes >= _CSV_BUFFER_BYTES:
             self.flush()
 
@@ -303,11 +311,9 @@ def _collect_rows(
     progress: Callable[[str], None] | None = None,
 ):
     """Read one committed revision and release it before publishing to a slow share."""
-    months: dict[str, dict[str, Any]] = {}
-    enriched = {"voice": set(), "image": set(), "document": set()}
-    enriched_refs = 0
-    first = last = ""
-    with db.archive_queries(allowed) as (chats, query):
+    versions = {}
+    plan = reuse or ArchiveReuse("", {}, allowed is not None)
+    with db.archive_queries(allowed, revisions=versions) as (chats, query):
         slugs = archive_chat_slugs(chats)
         stats = {}
         for chat in chats:
@@ -320,74 +326,47 @@ def _collect_rows(
                 "months": set(), "participants": set(),
             }
         by_id = {chat["id"]: chat for chat in chats}
-        reviewing = reuse is not None and reuse.reviewing
-        for count, message in enumerate(query(), 1):
-            if progress and count % 5000 == 0:
-                progress(f"Checking the AI archive against imported messages: {count:,} reviewed…")
-            cid = message["chat_id"]
-            if reviewing:
-                # Summarize directly from the committed source. No cached titles,
-                # participants, counts or paths ever enter the rebuilt catalogs.
-                iso = _ts_parts(message["timestamp"])[0]
-                sender = message["sender_name"] or ("You" if message["from_me"] else by_id[cid]["title"])
-            else:
-                row = message_csv_row(message, by_id[cid])
-                iso, sender = row[0], row[_SENDER]
-            month = iso[:7]
-            if month not in months:
-                months[month] = {
-                    "month": month, "message_count": 0, "chat_count": 0, "media_count": 0,
-                    "file_path": f"by-month/{month[:4]}/{month}.csv",
-                }
-            entry = months[month]
-            st = stats[cid]
-            if reuse is not None:
-                reuse.observe(month, entry["file_path"], st, message)
-            if not reviewing:
-                files.add(entry["file_path"], st, row, message)
-            first = first or iso
-            last = iso
-            entry["message_count"] += 1
-            st["message_count"] += 1
-            if month not in st["months"]:
-                st["months"].add(month)
-                entry["chat_count"] += 1
-            if sender:
-                st["participants"].add(sender)
-            st["first_iso"] = st["first_iso"] or iso
-            st["last_iso"] = iso
-            if message["media_sha256"]:
-                st["media_count"] += 1
-                if message["media_rel_path"]:
-                    entry["media_count"] += 1
-                enriched_text = format_media_ai_text(message) if reviewing else row[_AI_TEXT]
-                if enriched_text:
-                    enriched_refs += 1
-                    kind = (message["kind"] or "").lower()
-                    if kind in enriched:
-                        enriched[kind].add(message["media_sha256"])
-        if reviewing:
-            # Use actual first/last timestamps, avoiding a second conversion at
-            # the UTC month boundary. Queries share the input scan's WAL snapshot.
-            ranges, media_chats = reuse.changed()
-            for number, bounds in enumerate(ranges, 1):
-                if progress:
-                    progress(f"Updating AI archive date ranges: {number:,} of {len(ranges):,}…")
-                for message in query(bounds=bounds):
+        additions = plan.prepare(stats, versions)
+        for cid in additions or ():
+            # A newly allowed conversation may have messages from before the
+            # change tracker was installed. Only inspect this chat's time index.
+            for stamp in query.chat_times(int(cid)):
+                plan.dirty.setdefault(_ts_parts(stamp)[4], set()).add(cid)
+        changed = plan.changed()
+        targets = [None] if changed is None else changed
+        for number, target in enumerate(targets, 1):
+            if progress and target:
+                progress(f"Updating {target} ({number:,} of {len(targets):,} changed months)…")
+            rows = query(bounds=month_bounds(target)) if target else query()
+            with closing(rows):
+                for count, message in enumerate(rows, 1):
+                    if progress and count % 5000 == 0:
+                        progress(f"Indexing archive messages: {count:,} read…")
                     cid = message["chat_id"]
                     row = message_csv_row(message, by_id[cid])
-                    files.add(months[row[0][:7]]["file_path"], stats[cid], row, message, with_media=False)
-            if media_chats:
-                if progress:
-                    progress("Updating attachment lists in the AI archive…")
-                for message in query(media_chats=media_chats):
-                    cid = message["chat_id"]
-                    files.add_media(stats[cid], message_csv_row(message, by_id[cid]), message)
+                    month = row[0][:7]
+                    if target and month != target:
+                        continue
+                    plan.observe(month, row, message)
+                    files.add(f"by-month/{month[:4]}/{month}.csv", stats[cid], row, message,
+                              with_media=changed is None,
+                              global_only=bool(target and str(cid) not in plan.dirty[month]))
+        results, media_chats = plan.summarize(stats)
+        if media_chats:
+            if progress:
+                progress(f"Updating {len(media_chats):,} changed attachment lists…")
+            for message in query(media_chats=media_chats):
+                cid = message["chat_id"]
+                files.add_media(stats[cid], message_csv_row(message, by_id[cid]), message)
     files.flush()
-    return list(months.values()), stats, enriched, enriched_refs, first, last
+    return results
 
 
-def _stale_files(root: Path, expected: dict[str, str]) -> tuple[list[Path], list[Path]]:
+def _stamp(info):
+    return [info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _stale_files(root: Path, expected: dict[str, str], inventory=None) -> tuple[list[Path], list[Path]]:
     """Identify only generated names and abandoned atomic-write files."""
     stale = []
     folders = []
@@ -420,18 +399,24 @@ def _stale_files(root: Path, expected: dict[str, str]) -> tuple[list[Path], list
             raise ValueError(f"Archive directory redirects elsewhere: {section}")
         if not parent.is_dir():
             continue
-        for folder in parent.iterdir():
-            if not folder.is_dir():
+        with os.scandir(parent) as entries:
+            children = list(entries)
+        for child in children:
+            folder = Path(child.path)
+            if not child.is_dir():
                 continue
             if section in ("by-chat", "Chats"):
                 if not re.fullmatch(r"[a-z0-9-]+__(?:[a-f0-9]{8}){1,2}", folder.name):
                     continue
             elif not re.fullmatch(r"(?:[0-9]{4}|[0-9]{3}-|[0-9]{2}-[01]|[0-9]-[01][0-9])", folder.name):
                 continue
-            if folder.resolve() != folder:
+            if child.is_symlink() or getattr(child.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400:
                 raise ValueError("Archive folder redirects elsewhere.")
             folders.append(folder)
-            for path in folder.iterdir():
+            with os.scandir(folder) as entries:
+                pages = list(entries)
+            for page in pages:
+                path = Path(page.path)
                 tmp_name = leftover(path)
                 name = tmp_name or path.name
                 # Older Unix builds used 1–3 digits for years before 1000.
@@ -444,8 +429,14 @@ def _stale_files(root: Path, expected: dict[str, str]) -> tuple[list[Path], list
                     continue
                 if tmp_name:
                     check_temp(path)
-                elif path.relative_to(root).as_posix() not in expected:
-                    stale.append(path)
+                else:
+                    rel = f"{section}/{folder.name}/{name}"
+                    if inventory is not None and page.is_file(follow_symlinks=False):
+                        info = page.stat(follow_symlinks=False)
+                        if not getattr(info, "st_file_attributes", 0) & 0x400:
+                            inventory[rel] = _stamp(info)
+                    if rel not in expected:
+                        stale.append(path)
     return stale, folders
 
 
@@ -457,6 +448,7 @@ def build_ai_archive(
     portable: bool = False,
     allowed_chat_ids: Optional[Iterable[int]] = None,
     progress: Callable[[str], None] | None = None,
+    automatic: bool = False,
 ) -> AIArchiveReport:
     """Build or incrementally refresh the Markdown and CSV archive at target_dir.
 
@@ -469,7 +461,7 @@ def build_ai_archive(
     with tempfile.TemporaryDirectory(prefix="wavault-csv-") as tmp:
         report = _build_archive(
             db, root, Path(tmp),
-            full_rebuild, portable, allowed_chat_ids, progress=progress,
+            full_rebuild, portable, allowed_chat_ids, progress=progress, automatic=automatic,
         )
     return report
 
@@ -488,6 +480,7 @@ def _build_archive(
     db: VaultDB, root: Path, scratch: Path, full_rebuild: bool, portable: bool,
     allowed_chat_ids: Optional[Iterable[int]], snapshot: _Snapshot | None = None,
     progress: Callable[[str], None] | None = None,
+    automatic: bool = False,
 ) -> AIArchiveReport:
     _check_target(root / ".ai-archive-state.json")
     root.mkdir(parents=True, exist_ok=True)
@@ -507,24 +500,37 @@ def _build_archive(
     new_hashes: dict[str, str] = {}
     files_written: dict[Path, str | Path] = {}
 
+    # Use directory-entry metadata only for automatic updates on this PC.
+    # Manual verification and shared folders always re-hash the actual bytes.
+    local = root == db.db_path.parent / "ai-archive" and snapshot is None and not portable and not is_filtered
+    inventory = {}
+    if local:
+        candidates, local_folders = _stale_files(root, {}, inventory)
+
+    def verified(rel, digest):
+        stamp = inventory.get(rel)
+        if local and automatic and stamp and reuse and reuse.old_stamps.get(rel) == stamp:
+            return True
+        return _verified_page(root / rel, digest)
+
     def write_if_changed(rel_path: str, content: str | Path) -> None:
         digest = _file_digest(content) if isinstance(content, Path) else hashlib.sha256(content.encode()).hexdigest()
         new_hashes[rel_path] = digest
         full_path = root / rel_path
         # A sync client may deliver the state file before the CSV it describes.
-        if prev_hashes.get(rel_path) == digest and _verified_page(full_path, digest):
+        if prev_hashes.get(rel_path) == digest and verified(rel_path, digest):
             return
         _check_target(full_path)
         files_written[full_path] = content
 
-    # Keep only two small sets of opaque receipts in the private vault. Another
-    # target can reuse them only for identical source data AND identical files.
+    # Summaries live only in the private vault. Local and shared targets have independent checkpoints.
     key = "archive_receipts." + ("local" if root == db.db_path.parent / "ai-archive" else "mirror")
     reuse = None
     saved = ""
     if not portable and snapshot is None:
         saved = db.get_setting(key)
-        reuse = ArchiveReuse(saved, prev_hashes, is_filtered)
+        cache = db.get_setting(key + ".delta")
+        reuse = ArchiveReuse(saved, prev_hashes, is_filtered, cache)
     # An iterator must survive a repair pass without silently becoming empty.
     if allowed_chat_ids is not None:
         allowed_chat_ids = tuple(allowed_chat_ids)
@@ -534,7 +540,7 @@ def _build_archive(
         progress("Verifying previously saved AI archive pages…")
     # Release the database snapshot before checking a potentially slow drive.
     # On damage, retry once with a fresh snapshot and no unverified inputs.
-    if reuse and not all(_verified_page(root / path, digest) for path, digest in reuse.reused.items()):
+    if reuse and not all(verified(path, digest) for path, digest in reuse.reused.items()):
         for path in files.paths.values():
             path.unlink(missing_ok=True)
         files = _MessageFiles(scratch, snapshot)
@@ -658,18 +664,24 @@ def _build_archive(
 
     # Publish data before indexes and mark an interrupted multi-file update
     # explicitly. A later refresh must not trust a partially applied manifest.
-    receipts = reuse.receipts(new_hashes) if reuse else ""
-    stale, folders = _stale_files(root, new_hashes)
+    if local:
+        stale = [p for p in candidates if p.relative_to(root).as_posix() not in new_hashes]
+        folders = local_folders
+    else:
+        stale, folders = _stale_files(root, new_hashes)
     if files_written or stale:
         _atomic_write_text(state_file, '{"complete":false}\n')
         for number, (path, content) in enumerate(files_written.items(), 1):
             if progress and (number == 1 or number % 100 == 0):
                 progress(f"Saving AI archive files: {number:,} of {len(files_written):,}…")
             _atomic_write_text(path, content)
+            if local and path.parent.parent != root and path.parent != root:
+                inventory[path.relative_to(root).as_posix()] = _stamp(path.stat())
         for path in stale:
             path.unlink(missing_ok=True)
+        pruned = {p.parent for p in stale}
         for folder in folders:
-            if not any(folder.iterdir()):
+            if folder in pruned and not any(folder.iterdir()):
                 folder.rmdir()
         previous = {}  # Replace the incomplete marker even for a repair with identical hashes.
 
@@ -687,8 +699,14 @@ def _build_archive(
 
     if snapshot is None:
         settings = {"last_ai_archive_ts": str(updated_at)}
-        if reuse and receipts != saved:
-            settings[key] = receipts
+        if reuse:
+            reuse.stamps = {rel: inventory[rel] for rel in new_hashes if rel in inventory}
+            receipts = reuse.receipts(new_hashes)
+            delta = reuse.cache()
+            if receipts != saved:
+                settings[key] = receipts
+            if delta != cache:
+                settings[key + ".delta"] = delta
         db.set_settings(settings)
 
     return AIArchiveReport(

@@ -137,7 +137,7 @@ class VaultApp:
         if not ai_on:
             return
         try:
-            build_ai_archive(self.db, self.ai_archive_dir, full_rebuild=False)
+            build_ai_archive(self.db, self.ai_archive_dir, full_rebuild=False, automatic=True)
         except Exception:
             pass
         sync_folder = self.db.get_setting("sync_folder", "").strip()
@@ -164,7 +164,7 @@ class VaultApp:
                 if usb:
                     self.usb_manager._phase("archiving", "Updating the local AI archive with imported chats…")
                 rep = build_ai_archive(
-                    self.db, self.ai_archive_dir, full_rebuild=False,
+                    self.db, self.ai_archive_dir, full_rebuild=False, automatic=True,
                     progress=(lambda text: self.usb_manager._phase("archiving", text)) if usb else None,
                 )
                 out["ai_archive"] = rep.to_dict()
@@ -1135,7 +1135,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 app.db, Path(sync_folder), refresh_ai_archive=ai_on
             )
             if ai_on:
-                build_ai_archive(app.db, app.ai_archive_dir, full_rebuild=False)
+                build_ai_archive(app.db, app.ai_archive_dir, full_rebuild=False, automatic=True)
             self._send_json({
                 "report": report.to_dict(),
                 "cloud_sync": get_cloud_sync_status(app.db),
