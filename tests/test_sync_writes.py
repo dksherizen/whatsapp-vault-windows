@@ -42,10 +42,13 @@ def test_old_trigger_is_replaced_once_without_rebuilding_or_losing_search(tmp_pa
     db = VaultDB(path)
     try:
         assert db.search_messages("original")
+        revision = db._conn.execute("SELECT revision FROM archive_versions").fetchone()[0]
         before = db._conn.total_changes
         db._conn.execute("UPDATE messages SET body = body, reply_preview = 'reply'")
         db._conn.commit()
-        assert db._conn.total_changes - before == 1
+        # One message update and one archive revision, no full-text index writes.
+        assert db._conn.total_changes - before == 2
+        assert db._conn.execute("SELECT revision FROM archive_versions").fetchone()[0] == revision + 1
         for field, old, new in [
             ("body", "original", "replacement"),
             ("sender_name", "Alice", "Beth"),

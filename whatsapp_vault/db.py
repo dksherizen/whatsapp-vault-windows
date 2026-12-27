@@ -377,6 +377,15 @@ def _archive_tracking_sql() -> str:
             sql += f"CREATE TRIGGER IF NOT EXISTS archive_{table}_{event} AFTER {event} ON {table}{condition} BEGIN "
             for side in sides:
                 if table == "messages":
+                    # A normal edit touches only one partition. Also invalidate
+                    # the old location and parent key if either moved.
+                    if event == "UPDATE" and side == "old":
+                        sql += touch("old.chat_id", "old.timestamp",
+                                     "WHERE old.chat_id IS NOT new.chat_id OR old.timestamp IS NOT new.timestamp")
+                        sql += touch("chat_id", "timestamp", "FROM messages WHERE chat_id=old.chat_id "
+                                     "AND reply_to_external_id=old.external_id AND "
+                                     "(old.chat_id IS NOT new.chat_id OR old.external_id IS NOT new.external_id)")
+                        continue
                     sql += touch(f"{side}.chat_id", f"{side}.timestamp")
                     sql += touch("chat_id", "timestamp", f"FROM messages WHERE chat_id={side}.chat_id "
                                  f"AND reply_to_external_id={side}.external_id")
