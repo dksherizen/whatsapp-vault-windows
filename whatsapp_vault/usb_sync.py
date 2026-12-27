@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 from xml.parsers.expat import ExpatError
 
 from . import __version__
+from .usb_discard import enable_memory_discards
 from .db import VaultDB
 from .media_selection import valid_file_id
 from .ios_importer import (
@@ -350,15 +351,14 @@ def _resolve_dl_path(root_path: Path, rel_path: str) -> Path:
     """Resolve a MobileBackup2 relative path safely inside root_path."""
     try:
         from pymobiledevice3.safe_paths import resolve_device_path
-
-        return resolve_device_path(root_path, rel_path)
-    except Exception:
+    except ImportError:
         clean = str(rel_path or "").replace("\\", "/").lstrip("/")
         candidate = (root_path / clean).resolve()
         root_res = root_path.resolve()
         if candidate != root_res and not candidate.is_relative_to(root_res):
             raise ValueError(f"Path escapes backup root: {rel_path}")
         return candidate
+    return resolve_device_path(root_path, rel_path)
 
 
 def _extract_bucket_and_fid(rel_path: str, device_udid: str = "") -> Optional[tuple[str, str]]:
@@ -387,7 +387,7 @@ def attach_virtual_stubs_to_device_link(
     virtual_stubs: dict[str, dict[str, dict[str, Any]]],
     progress: Optional[Callable[[str, str, float], None]] = None,
     timing: Optional[Callable[[str, float], None]] = None,
-) -> None:
+) -> bool:
     """Augment a pymobiledevice3 DeviceLink instance with zero-disk virtual manifest stubs.
 
     Hooks BOTH direct attributes and `dl._dl_handlers` so `dl.dl_loop()` dispatches to the
@@ -401,6 +401,7 @@ def attach_virtual_stubs_to_device_link(
     listings = {}
     cached_entries = 0
     incoming = False
+    snapshot = enable_memory_discards(dl, device_udid, virtual_stubs, _resolve_dl_path, timing)
 
     def invalidate():
         nonlocal cached_entries
@@ -442,6 +443,9 @@ def attach_virtual_stubs_to_device_link(
             if listings:
                 invalidate()
             keep = bool(orig_preserve(file_name, device_name))
+            if snapshot is not None:
+                # Only register a virtual file once the transfer succeeds.
+                return keep
             bf = _extract_bucket_and_fid(file_name, device_udid)
             if bf:
                 b, fid = bf
@@ -517,6 +521,23 @@ def attach_virtual_stubs_to_device_link(
             if cached_entries + len(data) <= 200_000:
                 listings[bucket] = (stamp, data)
                 cached_entries += len(data)
+        if snapshot is not None and target.is_relative_to(device_dir):
+            rel = target.relative_to(device_dir).as_posix()
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            for parent, entries in snapshot.dirs.items():
+                if not entries:
+                    continue
+                if parent == rel:
+                    for name, meta in entries.items():
+                        data.setdefault(name, {
+                            "DLFileType": "DLFileTypeRegular", "DLFileSize": meta["size"],
+                            "DLFileModificationDate": datetime.fromtimestamp(
+                                meta["mtime"], timezone.utc).replace(tzinfo=None),
+                        })
+                elif rel == "." or parent.startswith(rel + "/"):
+                    child = "Snapshot" if rel == "." else parent[len(rel)+1:].split("/")[0]
+                    data.setdefault(child, {"DLFileType": "DLFileTypeDirectory", "DLFileSize": 0,
+                                            "DLFileModificationDate": now})
         ready = time.monotonic()
         await dl.status_response(0, status_dict=data)
         if timing:
@@ -557,6 +578,8 @@ def attach_virtual_stubs_to_device_link(
             progress("updating", "Applying file removals requested by the iPhone…", 0)
         for rel in message[1]:
             rel_s = str(rel or "")
+            if snapshot is not None:
+                snapshot.remove(rel_s)
             bf = _extract_bucket_and_fid(rel_s, device_udid)
             if bf:
                 _remove_stub(bf[0], bf[1])
@@ -574,20 +597,32 @@ def attach_virtual_stubs_to_device_link(
             progress("waiting_device", "Waiting for the next iPhone backup operation…", 0)
 
     orig_move_items = getattr(dl, "move_items", None)
+    processed = 0
 
     async def _wrapped_move_items(message: Any) -> None:
+        nonlocal processed
         invalidate()
         items = message[1]
         virtual_moves: list[tuple[str, str, Optional[dict[str, Any]]]] = []
+        disk_moves = {}
         disk_dsts: list[str] = []
         total = len(items)
-        if progress:
+        if progress and snapshot is None:
             progress("moving", f"Preparing to move {total:,} backup files into place…", 0)
+        elif progress and not processed:
+            progress("moving", "Processing the iPhone’s file changes…", 0)
         for src, dst in items.items():
-            # Snapshot paths cannot be virtual. Let DeviceLink validate and
-            # move them once instead of resolving every path twice.
-            src_bf = _extract_bucket_and_fid(str(src), device_udid)
-            if src_bf and not _resolve_dl_path(root_path, str(src)).exists():
+            src_bf = (None if snapshot is not None and src.startswith(snapshot.prefix + "Snapshot/")
+                      else _extract_bucket_and_fid(str(src), device_udid))
+            missing = bool(src_bf and not _resolve_dl_path(root_path, str(src)).exists())
+            if snapshot is not None and snapshot.transfer(src, dst, virtual_source=missing):
+                if dl.post_file_receive is not None:
+                    dl.post_file_receive(dst, src)
+                continue
+            if snapshot is not None:
+                snapshot.transfer_directory(src, dst)
+            disk_moves[src] = dst
+            if src_bf and missing:
                 meta = _remove_stub(src_bf[0], src_bf[1])
                 virtual_moves.append((str(src), str(dst), meta))
             else:
@@ -605,19 +640,22 @@ def attach_virtual_stubs_to_device_link(
                 progress("moving", f"Moving backup files into place: {moved:,} of {total:,}",
                          min(100.0, moved * 100 / total))
 
-        track = progress and hasattr(dl, "post_file_receive")
+        track = snapshot is None and progress and hasattr(dl, "post_file_receive")
         if track:
             dl.post_file_receive = moved_file
         try:
             if callable(orig_move_items):
-                await orig_move_items(message)
+                await orig_move_items([message[0], disk_moves, *message[2:]])
             else:
                 await dl.status_response(0)
         finally:
             if track:
                 dl.post_file_receive = received
 
-        if progress:
+        processed += total
+        if progress and snapshot is not None:
+            progress("moving", f"Processed {processed:,} file changes. Waiting for the iPhone…", 0)
+        elif progress:
             progress("finalizing", "Checking the file list and waiting for iPhone confirmation…", 0)
         for _src, dst, meta in virtual_moves:
             dst_bf = _extract_bucket_and_fid(dst, device_udid)
@@ -641,6 +679,13 @@ def attach_virtual_stubs_to_device_link(
         src = str(message[1])
         dst = str(message[2])
         src_path = _resolve_dl_path(root_path, src)
+        if snapshot is not None and snapshot.transfer(src, dst, copy=True, virtual_source=not src_path.exists()):
+            if dl.post_file_receive is not None:
+                dl.post_file_receive(dst, src)
+            await dl.status_response(0)
+            return
+        if snapshot is not None:
+            snapshot.transfer_directory(src, dst, copy=True)
         copied_meta: Optional[dict[str, Any]] = None
         if not src_path.exists():
             src_bf = _extract_bucket_and_fid(src, device_udid)
@@ -668,6 +713,8 @@ def attach_virtual_stubs_to_device_link(
     if callable(orig_cleanup):
         def _wrapped_cleanup() -> None:
             invalidate()
+            if snapshot is not None:
+                snapshot.dirs.clear()
             # The driver also invokes cleanup on a locked-phone rejection.
             # No files arrived, so keep the previous index and stage intact.
             if not incoming and not getattr(dl, "_discarded_files", ()):
@@ -709,6 +756,7 @@ def attach_virtual_stubs_to_device_link(
         handlers["DLMessageRemoveItems"] = _wrapped_remove_items
         handlers["DLMessageMoveItems"] = _wrapped_move_items
         handlers["DLMessageCopyItem"] = _wrapped_copy_item
+    return snapshot is not None
 
 
 def extract_backup_file_id(backup_file: Any) -> str:
@@ -1432,6 +1480,8 @@ class USBJobState:
                 lines.append(f"After index to {'first files' if first else 'current stage'}: "
                              f"{max(0, int((first or now) - sent))}s")
             t = self.timings
+            if "memory_skips" in t:
+                lines.append(f"Skipped without temporary files: {int(t['memory_skips'])}")
             if t:
                 lines.extend([
                     f"File lists: {self.list_hits} reused | Build: {t.get('list_build',0):.2f}s | "
@@ -2266,13 +2316,14 @@ class USBSyncManager:
             raise _DirectAPIUnavailable("Mobilebackup2Service.backup does not accept filter_callback.")
 
         last_logged_pct = -10.0
+        memory_discards = False
 
         def counting_filter(backup_file: Any) -> bool:
             if self._cancel_event.is_set():
                 raise asyncio.CancelledError("USB backup cancelled by user.")
             keep = bool(base_filter(backup_file))
             fid_now = extract_backup_file_id(backup_file) if selected_file_ids is None else ""
-            if fid_now:
+            if fid_now and not memory_discards:
                 bkey = fid_now[:2]
                 if keep:
                     bmap = virtual_stubs.get(bkey)
@@ -2331,6 +2382,10 @@ class USBSyncManager:
                 return
             with self._lock:
                 self._state.last_activity = time.time()
+                if self._state.phase == "moving" and memory_discards:
+                    # DeviceLink reports a fresh percentage before every move batch.
+                    # The next upload or command will set its own stage.
+                    return
                 if not self._state.kept_files and not self._state.discarded_files:
                     if 0 < clamped < 100 and "comparing" not in self._state.milestones:
                         self._phase("preparing", "iPhone backup in progress. No incoming files yet.", clamped)
@@ -2506,10 +2561,12 @@ class USBSyncManager:
 
                     @asynccontextmanager
                     async def _wrapped_device_link(*dl_args: Any, **dl_kwargs: Any):
+                        nonlocal memory_discards
                         async with orig_device_link(*dl_args, **dl_kwargs) as dl:
                             if actual_udid and selected_file_ids is None:
-                                attach_virtual_stubs_to_device_link(dl, actual_udid, virtual_stubs, self._phase,
-                                                                    self._usb_timing)
+                                memory_discards = attach_virtual_stubs_to_device_link(
+                                    dl, actual_udid, virtual_stubs, self._phase, self._usb_timing
+                                )
                             if pick:
                                 _track_pick_receipts(dl, pending)
                             if checkpoint_pending:
