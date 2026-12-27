@@ -1143,7 +1143,7 @@
       }
       pendingUsb = null;
     }
-    const mode = st.transfer_mode === "incremental" ? "Incremental requested" :
+    const mode = st.transfer_mode === "incremental" ? (st.mode_confirmed ? "Incremental backup" : "Incremental requested") :
       st.transfer_mode === "full" ? "Full backup" : "";
     const step = $("usb-step");
     const saved = st.backup_saved && !st.staged_import ? "Backup saved · 100%" : "";

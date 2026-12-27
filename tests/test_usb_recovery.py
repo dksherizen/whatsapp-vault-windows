@@ -1,9 +1,11 @@
 """Synthetic USB transfers. No physical devices or live Apple services."""
 
 import asyncio
+import os
 import plistlib
 import sys
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -153,6 +155,82 @@ def test_interrupted_transfer_forces_next_pass_full_then_recovers(manager, phone
     assert run(manager)["status"] == "completed"
     assert phone.transfers == [True, False, True, False]
     assert len(manager.list_staged_backups()) == 1
+
+
+def completed_mobile_backup(manager, name, device):
+    root = manager.staging_root / name
+    folder = root / device
+    stage(folder, device)
+    (folder / "Status.plist").write_bytes(plistlib.dumps({"SnapshotState": "finished", "IsFullBackup": True}))
+    (folder / "Manifest.db").write_bytes(b"manifest")
+    (folder / "Info.plist").write_bytes(plistlib.dumps({}))
+    usb._write_checkpoint(root, device, b"media")
+    return folder
+
+
+@pytest.mark.parametrize("operation", [
+    "DLMessageDownloadFiles", "DLMessageUploadFiles", "DLMessageRemoveItems",
+    "DLMessageMoveItems", "DLMessageCopyItem", "DLMessageCreateDirectory", "unknown",
+])
+def test_disconnect_preserves_only_read_only_incremental_attempts(manager, phone, monkeypatch, operation):
+    older = completed_mobile_backup(manager, phone.udid, phone.udid)
+    latest = completed_mobile_backup(manager, "default", phone.udid)
+    os.utime(older / "Status.plist", (100, 100))
+    os.utime(older / "Manifest.plist", (2000000000, 2000000000))
+    observed = []
+
+    class Service:
+        def __init__(self, lockdown):
+            pass
+
+        @staticmethod
+        def _has_incremental_backup_metadata(folder):
+            return (folder / "Manifest.db").is_file()
+
+        @asynccontextmanager
+        async def device_link(self, root):
+            async def receive(message):
+                observed.append(usb._transfer_state(root, phone.udid))
+                raise OSError("disconnected")
+
+            handlers = {"DLMessageUploadFiles": receive, operation: receive}
+            yield SimpleNamespace(root_path=root, _dl_handlers=handlers, download_files=receive,
+                                  remove_items=receive, move_items=receive, copy_item=receive)
+
+        async def backup(self, *, full, backup_directory, filter_callback, **kwargs):
+            root = Path(backup_directory)
+            assert not full and root == latest.parent
+            async with self.device_link(root) as dl:
+                await dl._dl_handlers[operation]([operation, {}, 0, 0])
+
+    monkeypatch.setattr(sys.modules["pymobiledevice3.services.mobilebackup2"], "Mobilebackup2Service", Service)
+    assert run(manager, phone.udid)["status"] == "error"
+    read_only = operation == "DLMessageDownloadFiles"
+    assert observed == ["media" if read_only else "incomplete"]
+    assert usb.has_prior_backup(latest.parent, phone.udid) is read_only
+    assert manager._incremental_root(older.parent, phone.udid, True) == (
+        latest.parent if read_only else older.parent
+    )
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_phone_confirms_actual_mode_only_from_new_status(manager, phone, full):
+    folder = completed_mobile_backup(manager, "default", phone.udid)
+    assert not manager._begin_transfer(folder.parent, phone.udid, True, False)
+    manager._observe_backup_mode(folder)
+    status = folder / "Status.plist"
+    status.write_bytes(b"partial")
+    manager._observe_backup_mode(folder)
+    assert not manager.get_state()["mode_confirmed"]
+    assert manager.get_state()["transfer_mode"] == "incremental"
+    status.write_bytes(plistlib.dumps({"SnapshotState": "uploading", "IsFullBackup": full}))
+    manager._observe_backup_mode(folder)
+    state = manager.get_state()
+    assert state["mode_confirmed"]
+    assert state["transfer_mode"] == ("full" if full else "incremental")
+    assert bool(state["full_reason"]) == full
+    manager._observe_backup_mode(folder)
+    assert manager.get_state()["logs"] == state["logs"]
 
 
 def test_enabling_media_after_database_only_requires_full_transfer(manager, phone):

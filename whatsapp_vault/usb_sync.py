@@ -923,16 +923,37 @@ def _interrupted(folder: Path, device: str) -> bool:
     )
 
 
-def _snapshot_finished(folder: Path) -> bool:
-    status = folder / "Status.plist"
-    if not status.exists():
-        return True  # Older backups and direct SQLite imports have no status file.
+def _snapshot_status(folder: Path) -> dict[str, Any]:
+    """Status can be temporarily empty or incomplete while iOS replaces it."""
     try:
-        with status.open("rb") as file:
+        with (folder / "Status.plist").open("rb") as file:
             info = plistlib.load(file)
-        return isinstance(info, dict) and info.get("SnapshotState") == "finished"
+        return info if isinstance(info, dict) else {}
     except (OSError, ValueError, plistlib.InvalidFileException, EOFError, ExpatError):
-        return False
+        return {}
+
+
+def _snapshot_finished(folder: Path) -> bool:
+    if not (folder / "Status.plist").exists():
+        return True  # Older backups and direct SQLite imports have no status file.
+    return _snapshot_status(folder).get("SnapshotState") == "finished"
+
+
+def _guard_device_writes(dl: Any, mark_incomplete: Callable[[], None]) -> None:
+    """Keep the last good checkpoint during read-only negotiation, even on process exit."""
+    handlers = getattr(dl, "_dl_handlers", None)
+    if not isinstance(handlers, dict) or "DLMessageUploadFiles" not in handlers:
+        mark_incomplete()  # Unknown transport. Fall back to the conservative behavior.
+        return
+    for command, handler in handlers.items():
+        if command in {"DLMessageGetFreeDiskSpace", "DLMessageDownloadFiles", "DLContentsOfDirectory"}:
+            continue
+
+        async def guarded(message, original=handler):
+            mark_incomplete()
+            return await original(message)
+
+        handlers[command] = guarded
 
 
 PROGRESS_PCT_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
@@ -1265,6 +1286,7 @@ class USBJobState:
     include_media: bool = True
     incremental: bool = True
     transfer_mode: str = ""
+    mode_confirmed: bool = False
     full_reason: str = ""
     backup_saved: bool = False
     staged_import: bool = False
@@ -1292,6 +1314,7 @@ class USBJobState:
             "include_media": self.include_media,
             "incremental": self.incremental,
             "transfer_mode": self.transfer_mode,
+            "mode_confirmed": self.mode_confirmed,
             "full_reason": self.full_reason,
             "backup_saved": self.backup_saved,
             "staged_import": self.staged_import,
@@ -1341,6 +1364,7 @@ class USBSyncManager:
         self.last_import_hooks: Any = None
         self._worker: Optional[threading.Thread] = None
         self._transfer_root: Path | None = None
+        self._prior_status: dict[str, Any] = {}
         self._manual_import = False
         self._refresh: PickerRefresh | None = None
         self._recover_picker()
@@ -1826,17 +1850,50 @@ class USBSyncManager:
             self._append_log_unlocked(self._state.message)
             return self._state.to_dict()
 
+    def _observe_backup_mode(self, folder: Path) -> None:
+        with self._lock:
+            job = self._state
+            if job.transfer_mode != "incremental" or job.mode_confirmed:
+                return
+            previous = self._prior_status
+        status = _snapshot_status(folder)
+        full = status.get("IsFullBackup")
+        if (type(full) is not bool or status == previous
+                or status.get("SnapshotState") not in ("uploading", "finished")):
+            return
+        with self._lock:
+            if job is not self._state or job.mode_confirmed:
+                return
+            job.mode_confirmed = True
+            if full:
+                job.transfer_mode = "full"
+                job.full_reason = "iPhone switched to a full transfer"
+                self._append_log_unlocked(job.full_reason + ". This can take much longer.")
+            else:
+                self._append_log_unlocked("iPhone confirmed an incremental backup.")
+
     def _start_disk_watcher(self, target_dir: Path, stop_event: threading.Event) -> threading.Thread:
         """Sample the incoming snapshot without repeatedly walking the previous backup."""
         def _watch() -> None:
+            last_counts = (-1, -1)
             while not stop_event.wait(5):
-                if self._state.phase != "streaming" or not self._state.udid:
+                if not self._state.transfer_mode or not self._state.udid:
                     continue
                 if self._state.pick_chats:
                     refresh = self._refresh
                     folder = refresh.candidate if refresh else _device_folder(target_dir, self._state.udid)
                 else:
                     folder = _device_folder(self._transfer_root or target_dir, self._state.udid)
+                self._observe_backup_mode(folder)
+                if self._state.phase != "streaming":
+                    continue
+                # Once only excluded files are arriving, rescanning tens of thousands
+                # of unchanged WhatsApp files competes with the USB worker.
+                counts = (self._state.kept_files, self._state.discarded_files)
+                skipping = counts[0] == last_counts[0] and counts[1] > last_counts[1]
+                last_counts = counts
+                if skipping:
+                    continue
                 snapshot = folder / "Snapshot"
                 if not snapshot.is_dir() or snapshot.resolve() != snapshot:
                     continue
@@ -1863,7 +1920,10 @@ class USBSyncManager:
                     continue
                 mode = _transfer_state(parent, device)
                 # Prefer a known compatible baseline over unlabelled legacy copies.
-                stamp = (folder / "Manifest.plist").stat().st_mtime_ns
+                # MobileBackup2 touches Manifest.plist before permission is granted.
+                # A cancelled attempt must not make an older copy look newer.
+                status = folder / "Status.plist"
+                stamp = (status if status.exists() else folder / "Manifest.plist").stat().st_mtime_ns
                 candidates.append((mode != "legacy", stamp, parent))
             except (OSError, ValueError):
                 continue
@@ -1880,7 +1940,8 @@ class USBSyncManager:
             self._state.message = message
             self._state.percent = percent
 
-    def _begin_transfer(self, target: Path, device: str, media: bool, force_full: bool) -> bool:
+    def _begin_transfer(self, target: Path, device: str, media: bool, force_full: bool,
+                        *, guard_writes: bool = False) -> bool:
         folder = _device_folder(target, device)
         if self._state.pick_chats and folder.exists() and _read_backup_device_meta(folder)[0].casefold() != device.casefold():
             raise _PickerNotice("The existing chat selection backup belongs to a different iPhone.")
@@ -1893,6 +1954,8 @@ class USBSyncManager:
             if self._cancel_event.is_set():
                 raise asyncio.CancelledError()
             self._state.udid = device
+            self._prior_status = _snapshot_status(folder)
+            self._state.mode_confirmed = False
             self._state.transfer_mode = "full" if full else "incremental"
             if not full:
                 self._append_log_unlocked("Reusing the completed backup for this iPhone. Requesting changes only.")
@@ -1902,7 +1965,8 @@ class USBSyncManager:
                           else "No complete matching backup for this iPhone")
                 self._state.full_reason = reason
                 self._append_log_unlocked(f"{reason}. Starting a full transfer.")
-            _write_checkpoint(target, device, b"incomplete")
+            if full or not guard_writes:
+                _write_checkpoint(target, device, b"incomplete")
         return full
 
     def _check_cancel(self) -> None:
@@ -2075,11 +2139,7 @@ class USBSyncManager:
                     return
                 self._state.phase = "streaming"
                 self._state.percent = clamped
-                self._state.message = (
-                    "Filtering incoming files "
-                    f"({self._state.kept_files:,} WhatsApp files kept, "
-                    f"{self._state.discarded_files:,} other files skipped)..."
-                )
+                self._state.message = "Receiving and filtering iPhone files…"
                 if clamped - last_logged_pct >= 5.0 or last_logged_pct < 0:
                     last_logged_pct = clamped
                     self._append_log_unlocked(
@@ -2161,12 +2221,18 @@ class USBSyncManager:
                 target_dir = self._picker_destination(target_dir, actual_udid, force_full)
                 device_dir = _device_folder(target_dir, actual_udid)
 
-            # A failed request marks the checkpoint incomplete. Keep the original
-            # transfer mode and picker destination across fresh service sessions.
+            # Keep the original mode and picker destination across unlock retries.
             full = None
+            checkpoint_pending = False
+
+            def mark_incomplete() -> None:
+                nonlocal checkpoint_pending
+                if checkpoint_pending:
+                    _write_checkpoint(target_dir, actual_udid, b"incomplete")
+                    checkpoint_pending = False
 
             async def _invoke_backup(backup_client: Any) -> None:
-                nonlocal full
+                nonlocal full, checkpoint_pending
                 pw_for_manifest = pw_in_memory or ""
                 check_phone()
                 if pick and not force_full and not device_dir.exists():
@@ -2181,7 +2247,16 @@ class USBSyncManager:
                             )
                 check_phone()
                 if full is None:
-                    full = self._begin_transfer(target_dir, actual_udid, include_media, force_full)
+                    # Only defer for a real, complete MobileBackup2 baseline. With
+                    # missing metadata the provider can overwrite it before dl_loop.
+                    can_reuse = getattr(backup_client, "_has_incremental_backup_metadata", None)
+                    guard = (not force_full and not pick and selected_file_ids is None
+                             and callable(getattr(backup_client, "device_link", None))
+                             and callable(can_reuse) and can_reuse(device_dir)
+                             and _nonempty(device_dir / "Info.plist"))
+                    full = self._begin_transfer(target_dir, actual_udid, include_media, force_full,
+                                                guard_writes=guard)
+                    checkpoint_pending = guard and not full
                 previous = _pick_payload(device_dir) if pick and full else None
 
                 if not full:
@@ -2228,9 +2303,13 @@ class USBSyncManager:
                                 attach_virtual_stubs_to_device_link(dl, actual_udid, virtual_stubs, self._phase)
                             if pick:
                                 _track_pick_receipts(dl, pending)
+                            if checkpoint_pending:
+                                _guard_device_writes(dl, mark_incomplete)
                             yield dl
 
                     backup_client.device_link = _wrapped_device_link
+                else:
+                    mark_incomplete()
 
                 with self._lock:
                     if self._cancel_event.is_set():
@@ -2265,6 +2344,7 @@ class USBSyncManager:
                     if previous is not None and previous == _pick_payload(device_dir):
                         raise _PickerNotice("No new WhatsApp database arrived. Reconnect the iPhone and retry.")
 
+                    self._observe_backup_mode(device_dir)
                     self._phase("indexing", "Transfer complete. Preparing the next incremental backup on this PC…")
                     # Persist updated virtual stubs and refresh exact Manifest.db sizes/mtimes for next run
                     if selected_file_ids is None and device_dir.is_dir():
