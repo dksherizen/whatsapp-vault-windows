@@ -78,7 +78,7 @@ jobs:
           $code = $LASTEXITCODE
           $result
           if ($code) {
-            $result | Select-Object -Last 18 | ForEach-Object { Write-Output "::error::$_" }
+            $result | Select-Object -First 12 | ForEach-Object { Write-Output "::error::$_" }
             exit $code
           }
 
