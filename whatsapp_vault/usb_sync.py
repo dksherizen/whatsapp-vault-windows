@@ -1421,6 +1421,7 @@ class USBJobState:
     last_activity: float = 0.0
     pick_chats: bool = False
     saved_usb: bool = False
+    credential_notice: str = ""
     ready_path: str = ""
     protected_backup: bool = False
     previous_path: str = ""
@@ -1527,6 +1528,7 @@ class USBJobState:
             "activity_age": max(0, int(time.time() - self.last_activity)) if self.last_activity else 0,
             "pick_chats": self.pick_chats,
             "ready_path": self.ready_path,
+            "credential_notice": self.credential_notice,
             "protected_backup": self.protected_backup,
             "previous_path": self.previous_path,
             "message": self.message,
@@ -1741,6 +1743,25 @@ class USBSyncManager:
         entries.sort(key=lambda item: float(item.get("updated_at") or 0.0), reverse=True)
         return entries
 
+    def _remember_verified(self, callback, folder: Path, password: str | None) -> None:
+        if callback is None or not password:
+            return
+        # Do not persist an unused or unverified password. Storage failure must
+        # never turn an already successful import into a failed job.
+        try:
+            if not is_ios_backup_encrypted(folder):
+                return
+            device, _ = _read_backup_device_meta(folder)
+            saved = callback(device, password)
+        except Exception:
+            saved = False
+        with self._lock:
+            self._state.credential_notice = (
+                "Password saved in Windows for this iPhone." if saved else
+                "Password was not saved. Check Windows Credential Manager before the next backup."
+            )
+            self._append_log_unlocked(self._state.credential_notice)
+
     def import_staged_backup(
         self,
         *,
@@ -1748,15 +1769,24 @@ class USBSyncManager:
         udid: Optional[str] = None,
         backup_password: Optional[str] = None,
         include_jids: Optional[Iterable[str]] = None,
+        ready_session: str | None = None,
+        remember_verified: Callable[[str, str], bool] | None = None,
     ) -> ImportReport:
         """Import an already-downloaded USB staging backup directly without re-running USB transfer."""
         root = self.staging_root.resolve()
         with self._lock:
             self._check_idle()
             previous = self._state
+            if ready_session is not None:
+                if (not ready_session or previous.log_session != ready_session or not path
+                        or previous.ready_path != path or not previous.backup_saved or previous.pick_chats
+                        or include_jids is not None or not previous.udid
+                        or previous.udid.casefold() != (udid or "").casefold()):
+                    raise ValueError("The saved backup changed. Review it before importing.")
             self._manual_import = True
             self._state = USBJobState(
                 status="importing", phase="opening", staged_import=True, started_at=time.time(),
+                udid=udid or "",
                 message="Opening the saved backup and reading its WhatsApp database…",
             )
             if path and path == previous.ready_path:
@@ -1791,6 +1821,8 @@ class USBSyncManager:
 
             kind, src_path = find_staged_whatsapp_source(target_dir, (udid or "").strip())
             pick = bool(src_path and self.is_pick_chats_path(src_path))
+            if ready_session is not None and (pick or src_path != Path(path)):
+                raise ValueError("The completed backup is no longer available at that location.")
             text_only = pick or bool(src_path and src_path.is_relative_to(root / _QUICK_DIR))
             if pick:
                 folder = src_path if kind == "itunes_backup" else src_path.parent
@@ -1805,6 +1837,7 @@ class USBSyncManager:
                 self._state.backup_saved = bool(src_path)
                 if src_path and not pick and include_jids is None:
                     self._state.ready_path = str(src_path if kind == "itunes_backup" else src_path.parent)
+                    self._state.udid = _read_backup_device_meta(Path(self._state.ready_path))[0]
                 self._state.pick_chats = pick
                 self._state.include_media = not text_only
             if kind == "itunes_backup" and src_path:
@@ -1832,6 +1865,8 @@ class USBSyncManager:
                     f"No WhatsApp backup files (Manifest.db or ChatStorage.sqlite) found in {target_dir}."
                 )
 
+            if kind == "itunes_backup" and not pick and include_jids is None:
+                self._remember_verified(remember_verified, src_path, pw_in_memory)
             hooks = None
             if self.on_import_complete:
                 self._phase("saving", "Messages imported. Finishing the vault update…")
@@ -1855,12 +1890,15 @@ class USBSyncManager:
                     self._append_log_unlocked(f"Imported already-downloaded backup: {report.detail}")
 
             return report
-        except Exception:
+        except Exception as exc:
             with self._lock:
                 self._state.failure_stage = self._state.phase
                 self._state.status = self._state.phase = "error"
                 self._state.finished_at = time.time()
                 self._state.message = "Import stopped. Review the saved backup and the import details."
+                if self._state.ready_path and str(exc) == INCORRECT_PASSPHRASE_MSG:
+                    self._state.phase = "awaiting_password"
+                    self._state.message = "Incorrect backup password. Enter it again to finish without another transfer."
                 self._state.percent = 0
                 self._append_log_unlocked(self._state.message)
             raise
@@ -2028,6 +2066,7 @@ class USBSyncManager:
         backup_password: Optional[str] = None,
         pick_chats: bool = False,
         saved_usb: bool = False,
+        remember_verified: Callable[[str, str], bool] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             self._check_idle()
@@ -2070,11 +2109,11 @@ class USBSyncManager:
                 f"requested={'incremental' if incremental else 'full'})."
             )
 
-            # Password stays strictly in memory inside the worker closure — never logged or saved
+            # Only the opt-in callback may persist a password after a verified import.
             pw_in_memory = backup_password
             t = threading.Thread(
                 target=self._run_worker,
-                args=(target_dir, udid.strip(), include_media, incremental, pw_in_memory),
+                args=(target_dir, udid.strip(), include_media, incremental, pw_in_memory, remember_verified),
                 daemon=True,
             )
             self._worker = t
@@ -2750,8 +2789,6 @@ class USBSyncManager:
                 proc.stdin.close()
             except OSError:
                 pass
-            finally:
-                pw_in_memory = None
 
         assert proc.stdout is not None
         locked = False
@@ -2785,7 +2822,7 @@ class USBSyncManager:
                         f"{self._state.discarded_files:,} non-WhatsApp files skipped)..."
                     )
                 if not locked and "password" not in line.lower():
-                    self._append_log_unlocked(line)
+                    self._append_log_unlocked(line.replace(pw_in_memory, "[redacted]") if pw_in_memory else line)
 
         rc = proc.wait()
         with self._lock:
@@ -2879,6 +2916,7 @@ class USBSyncManager:
         include_media: bool,
         incremental: bool,
         pw_in_memory: Optional[str],
+        remember_verified: Callable[[str, str], bool] | None = None,
     ) -> None:
         self._transfer_root = None
         stop_watcher = threading.Event()
@@ -2912,7 +2950,10 @@ class USBSyncManager:
                         "Update the USB package and retry."
                     ) from api_exc
                 with self._lock:
-                    self._append_log_unlocked(f"Direct USB API unavailable ({api_exc}); falling back to CLI.")
+                    detail = str(api_exc)
+                    if pw_in_memory:
+                        detail = detail.replace(pw_in_memory, "[redacted]")
+                    self._append_log_unlocked(f"Direct USB API unavailable ({detail}); falling back to CLI.")
                 if not udid:
                     raise RuntimeError("Select one iPhone before using CLI backup.") from api_exc
                 if incremental:
@@ -2950,6 +2991,7 @@ class USBSyncManager:
                 _write_checkpoint(target_dir, udid, b"media" if include_media else b"database")
                 with self._lock:
                     self._state.backup_saved = True
+                    self._state.udid = udid
                     self._state.ready_path = str(src_path if kind == "itunes_backup" else src_path.parent)
                     self._append_log_unlocked("USB backup 100% complete. Saved on this PC.")
                 if kind == "itunes_backup" and not pw_in_memory and is_ios_backup_encrypted(src_path):
@@ -2957,8 +2999,8 @@ class USBSyncManager:
                         self._state.status = "completed"
                         self._state.ready_path = str(src_path)
                         self._state.finished_at = time.time()
-                        self._phase("awaiting_password", "Backup saved. Enter the saved backup password above "
-                                    "and choose Import Ready Backup Now. No new USB transfer is needed.", 100)
+                        self._phase("awaiting_password", "Backup saved. Enter the iPhone backup password to finish importing. "
+                                    "No new USB transfer is needed.", 100)
                     return
                 self._phase("opening", "Opening the backup and reading the WhatsApp database…")
             if kind == "itunes_backup" and src_path:
@@ -2984,6 +3026,8 @@ class USBSyncManager:
                     "No finished WhatsApp backup found for this iPhone. Reconnect it and retry the transfer."
                 )
 
+            if kind == "itunes_backup":
+                self._remember_verified(remember_verified, src_path, pw_in_memory)
             if self.on_import_complete:
                 self._phase("saving", "Messages imported. Finishing the vault update…")
                 self.last_import_hooks = self.on_import_complete(report)
@@ -3039,12 +3083,17 @@ class USBSyncManager:
                     "Could not update the saved chat backup. Check file access and available disk space."
                     if self._state.pick_chats and isinstance(exc, OSError) else str(exc)
                 )
+                if pw_in_memory:
+                    self._state.message = self._state.message.replace(pw_in_memory, "[redacted]")
                 if self._state.saved_usb:
                     self._state.message = (
                         "Backup saved. Check the saved password and retry the import from this PC."
                         if self._state.backup_saved else
                         "USB backup stopped. Reconnect the saved iPhone, unlock it and check USB access."
                     )
+                if self._state.ready_path and str(exc) == INCORRECT_PASSPHRASE_MSG:
+                    self._state.phase = "awaiting_password"
+                    self._state.message = "Incorrect backup password. Enter it again to finish without another transfer."
                 self._append_log_unlocked(f"Error: {self._state.message}")
         finally:
             pw_in_memory = None

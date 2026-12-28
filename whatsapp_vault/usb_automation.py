@@ -81,6 +81,7 @@ class UsbAutomation:
         self.stop = threading.Event()
         self.thread = None
         self.device = self.notice = ""
+        self._revision = 0
         self.enabled = self.connected = False
         self.absent = 0
         if self.available:
@@ -92,6 +93,7 @@ class UsbAutomation:
                 self.notice = "Could not read Windows Credential Manager. Save the password again or forget it."
 
     def _apply(self, record):
+        self._revision += 1
         was_enabled = self.enabled
         self.device = record["udid"] if record else ""
         self.enabled = bool(record and record["enabled"])
@@ -112,9 +114,33 @@ class UsbAutomation:
             record = self.store.read()
         except Exception:
             record = None
-        if not record or not device or record["udid"] != device or self.device != device:
+        if (not record or not isinstance(device, str) or not device
+                or record["udid"].casefold() != device.casefold() or self.device.casefold() != device.casefold()):
             raise ValueError("Select the saved iPhone or save its password again.")
         return record
+
+    def remember_after_import(self, device):
+        """Issue a one-job save callback. Never enable the USB watcher as a side effect."""
+        if not self.available:
+            raise ValueError("Windows Credential Manager is unavailable. Uncheck Remember to continue.")
+        if not isinstance(device, str) or not _DEVICE_ID.fullmatch(device):
+            raise ValueError("Choose an iPhone before remembering its password.")
+        with self.lock:
+            if self.device and self.device.casefold() != device.casefold():
+                raise ValueError("Another iPhone has a saved password. Uncheck Remember or forget it first.")
+            revision = self._revision
+
+        def save(verified_device, password):
+            with self.lock:
+                # Forget, pause or replacement during a long job must win.
+                if revision != self._revision or device.casefold() != verified_device.casefold():
+                    return False
+                record = dict(udid=device, password=password, enabled=self.enabled, include_media=False)
+                self.store.write(record)
+                self._apply(record)
+                return True
+
+        return save
 
     def configure(self, body):
         action = body.get("action")
@@ -198,6 +224,9 @@ class UsbAutomation:
                 self.notice = ""
                 return
             current = self.manager.get_state()
+            if current["phase"] == "awaiting_password" and current["ready_path"]:
+                self.notice = "Enter the backup password to finish the saved import."
+                return
             if current["status"] in ("running", "importing"):
                 if current["udid"].casefold() == self.device.casefold():
                     self.connected = True

@@ -252,3 +252,102 @@ def test_text_only_manifest_skips_unrelated_disk_probes(tmp_path, monkeypatch):
     assert usb_sync.bootstrap_virtual_stubs_from_manifest(tmp_path, chat_database_only=True) == 1000
     assert probes == [kept, kept]
     assert kept not in usb_sync.load_virtual_stubs(tmp_path).get(kept[:2], {})
+
+
+def test_password_only_after_verified_import_and_reuse_without_auto_backup(api, monkeypatch):
+    """A remembered password and a subscription to automatic transfers are independent."""
+    import plistlib
+
+    request, app = api
+    store = Mock()
+    store.read.return_value = None
+    auto = app.usb_auto = UsbAutomation(app.usb_manager, store)
+    transferred = []
+    imported = []
+
+    def transfer(target, device, media, full, password):
+        transferred.append((device, media))
+        folder = target / device
+        folder.mkdir(exist_ok=True)
+        (folder / "Manifest.db").write_bytes(b"encrypted")
+        (folder / "Manifest.plist").write_bytes(plistlib.dumps({
+            "IsEncrypted": True, "Lockdown": {"UniqueDeviceID": device}
+        }))
+        return device
+
+    def load(db, path, **kwargs):
+        if kwargs["backup_password"] != "verified-example":
+            raise ValueError(usb_sync.INCORRECT_PASSPHRASE_MSG)
+        imported.append(path)
+        return usb_sync.ImportReport(source="ios_usb")
+
+    monkeypatch.setattr(usb_sync, "is_pymobiledevice3_available", lambda: True)
+    monkeypatch.setattr(app.usb_manager, "_run_direct_pymobiledevice3", transfer)
+    monkeypatch.setattr(usb_sync, "import_itunes_backup_folder", load)
+    monkeypatch.setattr(app.usb_manager, "on_import_complete", Mock(return_value={}))
+    start = dict(udid="PHONE", include_media=True)
+    assert request("usb/start", start)[0] == 200
+    app.usb_manager._worker.join(5)
+    state = app.usb_manager.get_state()
+    assert state["phase"] == "awaiting_password"
+    resume = dict(path=state["ready_path"], ready_session=state["log_session"], udid="PHONE",
+                  expected_filter=app.db.get_sync_filter(), remember_password=True, password="verified-example")
+    for invalid in (dict(ready_session="stale"), dict(path=str(app.config.usb_staging_dir)),
+                    dict(udid="OTHER"), dict(remember_password="true"), dict(expected_filter={})):
+        assert request("usb/import-staged", dict(resume, **invalid))[0] != 200
+    assert not imported
+    assert request("usb/import-staged", dict(resume, password="bad-example"))[0] == 400
+    assert app.usb_manager.get_state()["phase"] == "awaiting_password"
+    store.write.assert_not_called()
+    assert request("usb/import-staged", resume)[0] == 200
+    assert imported == [Path(state["ready_path"])] and len(transferred) == 1
+    assert request("usb/import-staged", resume)[0] == 400
+    store.write.assert_called_once()
+    record = store.write.call_args.args[0]
+    assert record == dict(udid="PHONE", enabled=False, include_media=False, password="verified-example")
+    assert not auto.enabled and not auto.thread
+    store.read.return_value = record
+    auto = app.usb_auto = UsbAutomation(app.usb_manager, store)
+    auto.poll({"phone"})
+    assert len(transferred) == 1
+    assert request("usb/start", {"udid": "OTHER", "use_saved": True})[0] == 400
+    assert request("usb/start", {"udid": "PHONE", "use_saved": True})[0] == 200
+    app.usb_manager._worker.join(5)
+    assert app.usb_manager.get_state()["phase"] == "completed"
+    assert len(imported) == 2 and transferred == [("PHONE", True), ("PHONE", False)]
+    assert app.usb_manager.on_import_complete.call_count == 2
+    for result in (auto.status(), app.usb_manager.get_state(), app.db.get_all_settings(redact_secrets=False)):
+        assert "verified-example" not in str(result) and "bad-example" not in str(result)
+
+
+def test_remember_does_not_override_forget_or_enable_automatic_usb(api):
+    request, app = api
+    store = Mock()
+    store.read.return_value = None
+    auto = app.usb_auto = UsbAutomation(app.usb_manager, store)
+    remember = auto.remember_after_import("PHONE")
+    assert not remember("OTHER", "unused")
+    assert request("usb/automation", {"action": "forget"})[0] == 200
+    assert not remember("PHONE", "unused")
+    store.write.assert_not_called()
+    for invalid in (dict(pick_chats=True), dict(remember_password=1), dict(udid=""), dict(password="")):
+        body = dict(udid="PHONE", remember_password=True, password="unused")
+        assert request("usb/start", dict(body, **invalid))[0] == 400
+    assert not auto.enabled and not auto.device
+
+
+def test_reconnection_cannot_displace_a_pending_encrypted_import(api, monkeypatch):
+    _, app = api
+    store = Mock()
+    store.read.return_value = dict(udid="PHONE", password="test-only", enabled=True, include_media=False)
+    monkeypatch.setattr(UsbAutomation, "_watch", lambda self: None)
+    automatic = app.usb_auto = UsbAutomation(app.usb_manager, store)
+    start = Mock()
+    monkeypatch.setattr(app.usb_manager, "start_backup", start)
+    for pending in ("PHONE", "OTHER"):
+        app.usb_manager._state = usb_sync.USBJobState(
+            udid=pending, status="completed", phase="awaiting_password", ready_path="saved", backup_saved=True
+        )
+        automatic.poll({"phone"})
+        assert "password" in automatic.status()["notice"]
+        start.assert_not_called()

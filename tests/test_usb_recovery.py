@@ -639,3 +639,60 @@ def test_ready_import_retry_keeps_log_and_never_restarts_usb(manager, phone, mon
     assert done["logs"][0] == first["logs"][0] and len(done["logs"]) > len(failed["logs"])
     assert "test-only" not in str(done) and "bad-test-input" not in str(done)
     assert not phone.transfers and (folder / "Manifest.db").read_bytes() == b"manifest"
+
+
+@pytest.mark.parametrize("media", [False, True])
+@pytest.mark.parametrize("outcome", ["success", "wrong", "store_failure", "one_time"])
+def test_standard_encrypted_backup_continues_without_an_import_click(manager, phone, monkeypatch, media, outcome):
+    saved = []
+    calls = []
+
+    def transfer(root, device, with_media, full, password):
+        assert with_media == media
+        stage(root / device, device)
+        (root / device / "Manifest.db").write_bytes(b"encrypted")
+        return device
+
+    def load(db, path, **kwargs):
+        assert kwargs["whatsapp_text_only"] == (not media)
+        assert kwargs["backup_password"] == "example-password"
+        if outcome == "wrong":
+            raise ValueError(usb.INCORRECT_PASSPHRASE_MSG)
+        calls.append("import")
+        return usb.ImportReport(source="ios_usb")
+
+    def remember(device, password):
+        assert calls == ["import"]
+        if outcome == "store_failure":
+            raise OSError(password)
+        saved.append((device, password))
+        return True
+
+    monkeypatch.setattr(manager, "_run_direct_pymobiledevice3", transfer)
+    monkeypatch.setattr(usb, "is_ios_backup_encrypted", lambda folder: True)
+    monkeypatch.setattr(usb, "import_itunes_backup_folder", load)
+    manager.on_import_complete = lambda report: calls.append("archive and sync")
+    manager.start_backup(udid=phone.udid, include_media=media, backup_password="example-password",
+                         remember_verified=remember if outcome != "one_time" else None)
+    manager._worker.join(5)
+    result = manager.get_state()
+    assert "example-password" not in str(result)
+    assert saved == ([(phone.udid, "example-password")] if outcome == "success" else [])
+    if outcome == "wrong":
+        assert result["phase"] == "awaiting_password" and result["ready_path"] and not calls
+    else:
+        assert result["phase"] == "completed" and not result["ready_path"]
+        assert calls == ["import", "archive and sync"]
+        if outcome == "store_failure":
+            assert "not saved" in result["credential_notice"]
+
+
+def test_backup_password_cannot_be_echoed_into_copyable_log(manager, phone, monkeypatch):
+    def transfer(root, device, with_media, full, password):
+        raise RuntimeError("Synthetic provider error " + password)
+
+    monkeypatch.setattr(manager, "_run_direct_pymobiledevice3", transfer)
+    manager.start_backup(udid=phone.udid, backup_password="synthetic-secret")
+    manager._worker.join(5)
+    result = manager.get_state()
+    assert result["status"] == "error" and "synthetic-secret" not in str(result)

@@ -61,14 +61,14 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.1')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.2')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 Wait-View {$win.FindName('Stage').Text.Contains('100%') -and $win.FindName('ReadyPanel').IsVisible}
-Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedIndex -eq 0}
+Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedItem.Tag.udid -eq 'SAMPLE'}
 Wait-View {$win.FindName('Logs').Text.StartsWith('Synthetic event 0') -and $win.FindName('Logs').Text.EndsWith('Synthetic event 200')}
 Wait-View {$win.FindName('CopyLog').IsEnabled -and $win.FindName('SaveLog').IsEnabled}
 Invoke-VaultButton Staged
-Wait-View {$win.FindName('Import').IsEnabled -and $win.FindName('Sources').Items.Count -eq 1}
+Wait-View {$win.FindName('Import').IsEnabled -and $win.FindName('Sources').Items.Count -eq 2}
 $win.FindName('Tabs').SelectedIndex=2
 Wait-View {$win.FindName('Selection').Items.Count -eq 1}
 Wait-View {$win.FindName('LocalPath').Text.EndsWith('local') -and $win.FindName('Shared').Text.EndsWith('mirror')}
@@ -93,5 +93,32 @@ Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Auto sync paused') -and 
 [Console]::OutputEncoding=[System.Text.Encoding]::UTF8
 $win.Show()
 if (!$win.IsVisible) { throw 'Reopen failed' }
+$win.FindName('Patterns').Text=''
+$win.FindName('Tabs').SelectedIndex=1
+Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('PasswordHint').Text.Contains('press Enter')}
+Wait-View {$win.FindName('KeepPassword').IsVisible -and !$win.FindName('KeepPassword').IsChecked}
+$win.FindName('KeepPassword').IsChecked=$true
+$win.FindName('Password').Password='test-only'
+$keyArgs=[Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice,[Windows.PresentationSource]::FromVisual($win),[Environment]::TickCount,[Windows.Input.Key]::Enter)
+$keyArgs.RoutedEvent=[Windows.Input.Keyboard]::PreviewKeyDownEvent
+$win.FindName('Password').RaiseEvent($keyArgs)
+Wait-View {!$win.FindName('ReadyPanel').IsVisible -and $win.FindName('Stage').Text.Contains('Import complete')}
+Wait-View {$win.FindName('Password').Password.Length -eq 0 -and !$win.FindName('KeepPassword').IsChecked}
+Wait-View {$win.FindName('Logs').Text.StartsWith('Synthetic event 0') -and !$win.FindName('Logs').Text.Contains('test-only')}
+Wait-View {$win.FindName('ProgressLabel').Text.Contains('Password saved in Windows') -and $win.FindName('AutoLabel').Text.Contains('Backup off')}
+$phones=$win.FindName('Phones')
+foreach ($serial in 'SAMPLE','OTHERPHONE') {
+    $phone=[Windows.Controls.ComboBoxItem]::new()
+    $phone.Tag=$serial
+    $phone.Content='Synthetic phone'
+    $null=$phones.Items.Add($phone)
+}
+$phones.SelectedIndex=0
+Wait-View {$win.FindName('PasswordHint').Text.Contains('use the saved password')}
+$phones.SelectedIndex=1
+Invoke-VaultButton Quick
+Wait-View {$win.FindName('UnlockLater').IsVisible -and $win.FindName('PasswordHint').Text.Contains('press Enter to start Quick Backup')}
+Invoke-VaultButton Full
+Wait-View {$win.FindName('PasswordHint').Text.Contains('press Enter to start Media Backup')}
 $win.Hide()
 Write-Output 'Native views passed'

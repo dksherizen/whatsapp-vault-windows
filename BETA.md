@@ -1,4 +1,4 @@
-# WhatsApp Vault 2.0.1 for Windows
+# WhatsApp Vault 2.0.2 for Windows
 
 For a source checkout, run start-windows.bat with Python 3.12 installed. For a portable build, extract the whole ZIP to a fresh local folder. Start WhatsAppVault.exe. The python and whatsapp_vault directories must remain alongside the program. The installer adds a separate WhatsApp Vault 2.0 shortcut. This build has no in-app release checks or installation options.
 
@@ -9,7 +9,9 @@ The separate local profile lives under %LOCALAPPDATA%\WhatsAppVault-Beta2. An em
 Wait for any running import to finish before switching versions. Quit the prior beta from its tray menu. Extract the new ZIP to a new folder. Do not move or replace the local profile. A paired profile resumes automatic sync on launch.
 
 - **USB progress** shows the current step. A transfer step at 100% can still be followed by iPhone confirmation, verification and import. During steps without a reliable total, Vault shows the activity instead of an estimate.
-- **Backup saved** means the transfer is on this PC. If needed, enter your encrypted backup password and choose **Import Ready Backup Now**. Check the source and outgoing privacy selection before confirming.
+- **Quick Backup** and **Media Backup** import automatically and use your saved privacy and sync settings. When Vault recognizes an encrypted iPhone backup, it asks for the password before transfer. Enter your backup password and press **Enter**.
+- **Backup saved** means the transfer is on this PC. If Vault first detects encryption after the transfer or needs a corrected password, enter it and press **Enter** to finish the same import. You can disconnect the iPhone.
+- **Remember password on this PC** saves a verified password for one iPhone in Windows Credential Manager after a successful encrypted import. Leave the password field blank on future USB backups for that iPhone. **Automatic Quick Backup on USB connection** stays off unless you enable it. Use **Forget password** there to remove the saved password.
 - **Existing backup** lists completed transfers from this 2.0 profile. The list refreshes when a transfer ends. Choose a saved entry and **Import all without USB**. For a chat-selection backup, use Preview and choose chats. An incomplete transfer stays unavailable.
 - **Import complete** shows message and media counts. Unmatched attachment references are counted separately. More than one reference can point to the same file. Choose **Open Chats** to inspect your history.
 - **Copy full log** copies all recorded events, even when you scroll up. **Jump to latest** resumes following new entries. **Save log** writes a new local text file. Save before quitting or starting a new job. Treat logs as private.

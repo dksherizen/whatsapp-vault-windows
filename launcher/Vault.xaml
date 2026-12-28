@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.1"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.2"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0</TextBlock>
   </DockPanel>
@@ -68,10 +68,15 @@
       </StackPanel>
      </Border>
      <TextBlock Style="{StaticResource Heading}">Back up your iPhone</TextBlock>
-     <TextBlock TextWrapping="Wrap">Connect and unlock your iPhone. Quick Backup updates messages and keeps previously saved media. Media Backup may need a full transfer.</TextBlock>
+     <TextBlock TextWrapping="Wrap">Quick Backup imports messages and keeps existing media. Media Backup also transfers available files. Both import all chats and apply your saved privacy and sync settings.</TextBlock>
      <DockPanel Margin="0,16,0,4"><Button Name="Detect" DockPanel.Dock="Right" Content="Detect iPhone"/><ComboBox Name="Phones" Margin="0,4,8,4" Padding="9"/></DockPanel>
      <TextBlock Text="Encrypted backup password (if required)" Margin="0,12,0,6"/>
-     <PasswordBox Name="Password" Padding="9" MaxWidth="440" HorizontalAlignment="Left" Width="370"/>
+     <WrapPanel>
+      <PasswordBox Name="Password" Padding="9" Width="340" Margin="0,0,14,0"/>
+      <CheckBox Name="KeepPassword" Content="Remember password on this PC" ToolTip="Use Windows Credential Manager after a successful encrypted import. This does not enable automatic USB backups."/>
+     </WrapPanel>
+     <TextBlock Name="PasswordHint" TextWrapping="Wrap" Foreground="#006D60" Margin="0,5,0,0"/>
+     <Button Name="UnlockLater" Visibility="Collapsed" HorizontalAlignment="Left" Content="Transfer now and unlock later"/>
      <CheckBox Name="Incremental" IsChecked="True" Content="Reuse the latest compatible backup when available"/>
      <WrapPanel><Button Name="Quick" Content="Quick Backup" Style="{StaticResource Primary}"/><Button Name="Full" Content="Media Backup"/><Button Name="Cancel" Content="Cancel transfer"/></WrapPanel>
      <Border Name="ReadyPanel" Visibility="Collapsed" Background="#E3F5EE" Padding="12" CornerRadius="8" Margin="0,10">
@@ -100,7 +105,7 @@
       </StackPanel>
      </Expander>
      <TextBlock Style="{StaticResource Heading}">Existing backup</TextBlock>
-     <TextBlock TextWrapping="Wrap">Choose a folder, then preview or import. Choosing a folder does not import anything. For encrypted backups, enter the backup password above. Only automatic backup setup saves it.</TextBlock>
+     <TextBlock TextWrapping="Wrap">Choose a folder, then preview or import. Choosing a folder does not import anything. For encrypted backups, enter the backup password above. Remember applies only to backups made by Vault for this iPhone.</TextBlock>
      <WrapPanel><Button Name="Local" Content="Choose backup folder"/><Button Name="Staged" Content="Find local Vault backups"/></WrapPanel>
      <TextBlock Name="SourceInfo" Margin="0,6" TextWrapping="Wrap"/>
      <ComboBox Name="Sources" Padding="7"/>

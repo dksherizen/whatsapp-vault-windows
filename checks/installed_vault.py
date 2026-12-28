@@ -4,11 +4,13 @@ import argparse
 import inspect
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import whatsapp_vault
 from whatsapp_vault.ai_archive import build_ai_archive, create_ai_folder
 from whatsapp_vault.config import VaultConfig
 from whatsapp_vault.server import VaultApp
+from whatsapp_vault.usb_automation import WindowsPassword
 
 
 def main():
@@ -35,6 +37,17 @@ def main():
     assert 'id="ai-refresh-btn"' in page and (package / "archive_reuse.py").is_file()
     for module in ("picker_refresh.py", "picker_validation.py", "original_sources.py", "original_matching.py"):
         assert (package / module).is_file()
+    # Exercise the bundled pywin32 under an isolated, disposable credential target.
+    with TemporaryDirectory() as temp:
+        credentials = WindowsPassword(Path(temp))
+        assert credentials.read() is None
+        sample = dict(udid="SAMPLE", password="sample-only", enabled=False, include_media=False)
+        try:
+            credentials.write(sample)
+            assert credentials.read() == sample
+        finally:
+            credentials.forget()
+        assert credentials.read() is None
     root = root / "SyntheticProfile"
     config = VaultConfig(data_dir=root, open_browser=False)
     if config.db_path.exists() != (args.stage == "verify"):

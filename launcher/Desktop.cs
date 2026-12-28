@@ -66,6 +66,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         button.Click+=async (s,e)=>{
             if(!pendingClicks.Add(name))return;
             button.IsEnabled=false;
+            UpdateActions();
             try { await Run(fn); }
             finally {
                 pendingClicks.Remove(name);
@@ -457,31 +458,56 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         return (string)item.Tag;
     }
     string Password() {return Get<PasswordBox>("Password").Password;}
-    async Task Start(bool media) {
+    string logSession="", readyPath="", readyPhone="", lastScan="", pendingStart="";
+    bool readyEncrypted, credentialsAvailable;
+    bool SavedFor(string id){
+        return !String.IsNullOrEmpty(id) && String.Equals(id,savedPhone,StringComparison.OrdinalIgnoreCase);
+    }
+    void PasswordHint(){
+        var item=Get<ComboBox>("Phones").SelectedItem as ComboBoxItem;
+        string phone=readyEncrypted?readyPhone:item==null?"":(string)item.Tag;
+        bool saved=SavedFor(phone);
+        Flag("KeepPassword").Visibility=credentialsAvailable?Visibility.Visible:Visibility.Collapsed;
+        Flag("KeepPassword").Content=saved?"Update saved password after import":"Remember password on this PC";
+        B("UnlockLater").Visibility=pendingStart!=""?Visibility.Visible:Visibility.Collapsed;
+        Say("PasswordHint",readyEncrypted?"Enter your encrypted backup password and press Enter to finish importing.":
+            pendingStart!=""?"Enter the iPhone backup password and press Enter to start "+(pendingStart=="Full"?"Media Backup.":"Quick Backup."):
+            saved?"Saved in Windows for this iPhone. Leave blank to use the saved password.":
+            "Vault imports automatically after transfer. Remembering a password does not enable automatic backups.");
+    }
+    void FocusPassword(){
+        var field=Get<PasswordBox>("Password");
+        field.BringIntoView();
+        field.Focus();
+        field.SelectAll();
+    }
+    async Task Start(bool media,bool later=false) {
         string id=Device();
-        bool saved=id==savedPhone && Password()=="";
         if(scope!=null)CheckScope();
         var savedCopies=await Api("usb/staged?summary=1");
-        var copy=Arr(savedCopies,"staged").Cast<Row>().FirstOrDefault(r=>!On(r,"pick_chats") &&
-            String.Equals(S(r,"udid"),id,StringComparison.OrdinalIgnoreCase) && (!media || !On(r,"quick")));
-        string warning=copy==null?"":"Already saved on this PC · "+SourceLabel(copy)+"\nTo import it without USB, choose No and use Existing backup.\n\n";
-        if(!Confirm(warning+"Back up all chats"+(media?" with available media":"")+"? Saved sync and privacy settings apply.")){
-            if(copy!=null){
-                await FindSaved();
-                var sources=Get<ComboBox>("Sources");
-                sources.SelectedItem=sources.Items.Cast<ComboBoxItem>().FirstOrDefault(i=>S((Row)i.Tag,"path")==S(copy,"path"));
-                sources.BringIntoView();
-            }
+        if(Device()!=id || usbBusy || importingSaved || (later && pendingStart==""))return;
+        bool saved=SavedFor(id) && Password()=="";
+        var copies=Arr(savedCopies,"staged").Cast<Row>().Where(r=>
+            String.Equals(S(r,"udid"),id,StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(readyEncrypted){
+            if(!Confirm("A transfer is already saved and waiting for your password. Start another transfer instead of finishing that import?"))return;
+        }else if(!later && !saved && Password()=="" && (Yes("KeepPassword") || copies.Any(r=>On(r,"encrypted")))){
+            pendingStart=media?"Full":"Quick";
+            PasswordHint();
+            FocusPassword();
             return;
         }
-        if(copy!=null && !Yes("Incremental") && !Confirm("Start a full transfer instead of reusing the saved backup?"))return;
-        Say("Status","");
-        await Api("usb/start",new {udid=id,password=saved?null:Password(),use_saved=saved,incremental=Yes("Incremental"),include_media=media});
+        if(!Yes("Incremental") && copies.Length>0 && !Confirm("Start a full transfer instead of reusing the saved backup?"))return;
+        if(scope!=null)CheckScope();
+        Say("Status","Starting backup and automatic import…");
+        bool remember=!saved && Yes("KeepPassword") && Password()!="";
+        await Api("usb/start",new {udid=id,password=saved?null:Password(),use_saved=saved,
+            remember_password=remember,incremental=Yes("Incremental"),include_media=media});
+        pendingStart="";
+        Flag("KeepPassword").IsChecked=false;
         Get<PasswordBox>("Password").Clear();
         await UsbStatus();
     }
-    string logSession="", readyPath="", lastScan="";
-    bool readyEncrypted;
     int logCount, statusRequest, scanRequest;
     bool usbBusy, importingSaved, canCancel;
 
@@ -514,12 +540,14 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
 
     void UpdateActions(){
         var item=Get<ComboBox>("Sources").SelectedItem as ComboBoxItem;
-        bool idle=!usbBusy && !importingSaved && !pendingClicks.Overlaps(new[]{"Quick","Full","Pick","ReadyImport","Import","Preview"});
+        bool idle=!usbBusy && !importingSaved && !pendingClicks.Overlaps(new[]{"Quick","Full","Pick","ReadyImport","Import","Preview","UnlockLater"});
         B("Cancel").IsEnabled=canCancel && !pendingClicks.Contains("Cancel");
         B("Import").IsEnabled=idle && item!=null && !On((Row)item.Tag,"pick_chats");
         B("Preview").IsEnabled=idle && item!=null;
         B("Quick").IsEnabled=B("Full").IsEnabled=B("Pick").IsEnabled=idle;
         B("ReadyImport").IsEnabled=idle && readyPath!="";
+        B("UnlockLater").IsEnabled=idle;
+        B("Remember").IsEnabled=idle && !readyEncrypted && !pendingClicks.Contains("Remember");
         Get<ComboBox>("Sources").IsEnabled=idle && Get<ComboBox>("Sources").Items.Count>0;
     }
 
@@ -557,21 +585,37 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         UpdateActions();
     }
 
-    async Task ImportSaved(Row source){
+    async Task ImportSaved(Row source,string session=null){
         if(usbBusy || importingSaved)return;
         if(On(source,"pick_chats"))throw new Exception("Preview this backup and select the chats to import.");
         if(On(source,"encrypted") && Password()==""){
-            Get<PasswordBox>("Password").Focus();
-            throw new Exception("Enter your backup password above, then import without USB.");
+            FocusPassword();
+            throw new Exception("Enter your backup password above to continue.");
         }
         importingSaved=true;
         UpdateActions();
         try {
-            var filter=await ConfirmMerge(source,"Import saved chats and available attachments without USB");
-            if(filter==null)return;
+            Row filter;
+            if(session!=null){
+                // A password continues the same USB job. Never infer a source from the dropdown.
+                if(scope!=null)CheckScope();
+                filter=(Row)(await Api("sync/status"))["sync_filter"];
+                if(On(filter,"needs_review"))throw new Exception("Review your privacy settings in Storage first.");
+                if(session!=logSession || readyPath!=S(source,"path"))throw new Exception("The saved backup changed. Review it again.");
+            }else{
+                filter=await ConfirmMerge(source,"Import saved chats and available attachments without USB");
+                if(filter==null)return;
+            }
             Say("Status","Importing saved backup…");
-            var body=new {path=S(source,"path"),password=Password(),kind="itunes_backup",expected_filter=filter};
-            await Api(On(source,"external")?"import/local-path":"usb/import-staged",body);
+            bool external=On(source,"external");
+            var body=new Row{{"path",S(source,"path")},{"password",Password()},{"kind","itunes_backup"},{"expected_filter",filter}};
+            if(!external){
+                body["udid"]=S(source,"udid");
+                body["remember_password"]=On(source,"encrypted") && Yes("KeepPassword");
+                if(session!=null)body["ready_session"]=session;
+            }
+            await Api(external?"import/local-path":"usb/import-staged",body);
+            Flag("KeepPassword").IsChecked=false;
             await Imported();
             Say("Status","Import complete. Open Chats to review your messages.");
         } finally {
@@ -602,12 +646,28 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(devices.Items.Count==1)devices.SelectedIndex=0;
             Say("Status",devices.Items.Count==0?"No iPhone detected. Unlock the phone and check Apple Devices.":"Select the iPhone to back up.");
         });
+        Get<ComboBox>("Phones").SelectionChanged+=(s,e)=>{
+            pendingStart="";
+            if(!readyEncrypted && e.RemovedItems.Count>0){
+                Get<PasswordBox>("Password").Clear();
+                Flag("KeepPassword").IsChecked=false;
+            }
+            PasswordHint();
+        };
+        Get<PasswordBox>("Password").PreviewKeyDown+=(s,e)=>{
+            if(e.Key!=Key.Enter || e.IsRepeat || Password()=="")return;
+            string action=readyEncrypted?"ReadyImport":pendingStart;
+            if(action=="" || !B(action).IsEnabled)return;
+            e.Handled=true;
+            B(action).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        };
+        Click("UnlockLater",()=>pendingStart==""?Task.FromResult(0):Start(pendingStart=="Full",true));
         Click("Quick",()=>Start(false));
         Click("Full",()=>Start(true));
         Click("Cancel",async()=>{if(Confirm("Cancel this transfer?"))await Api("usb/cancel",new {});});
         Click("Remember",async()=>{
             var phone=Device();
-            bool reuse=phone==savedPhone && Password()=="";
+            bool reuse=SavedFor(phone) && Password()=="";
             if(!Confirm("Save this iPhone in Windows Credential Manager and run Quick Backup for all chats whenever it connects, including now? Your saved sync settings apply."))return;
             await Api("usb/automation",new {action=reuse?"update":"save",udid=phone,password=Password(),enabled=true,include_media=false});
             Get<PasswordBox>("Password").Clear();
@@ -639,6 +699,11 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Click("ReadyImport",async()=>{
             string path=readyPath;
             if(path=="")return;
+            if(readyEncrypted && readyPhone!=""){
+                var ready=new Row{{"path",path},{"encrypted",true},{"udid",readyPhone}};
+                await ImportSaved(ready,logSession);
+                return;
+            }
             // The completed job already identifies the exact saved source.
             // Do not depend on a directory rescan or choose another phone.
             var sources=Get<ComboBox>("Sources");
@@ -787,6 +852,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(request!=statusRequest)return;
         var auto=(Row)data["automation"];
         savedPhone=S(auto,"udid");
+        credentialsAvailable=On(auto,"available");
         Say("AutoLabel",(On(auto,"enabled")?"Automatic Quick Backup on":"Automatic Quick Backup off")+"   "+S(auto,"notice"));
         var state=S(data,"status");
         bool active=state=="running" || state=="importing";
@@ -795,11 +861,18 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         canCancel=state=="running";
         string phase=S(data,"phase");
         readyPath=(!active && !On(data,"pick_chats"))?S(data,"ready_path"):"";
-        readyEncrypted=phase=="awaiting_password";
+        bool needsPassword=readyPath!="" && phase=="awaiting_password";
+        bool prompt=needsPassword && (!readyEncrypted || logSession!=S(data,"log_session") || (state=="error" && lastScan!=logSession+":"+state+":"+readyPath));
+        readyEncrypted=needsPassword;
+        readyPhone=readyPath==""?"":S(data,"udid");
+        if(active || needsPassword)pendingStart="";
+        PasswordHint();
         Get<Border>("ReadyPanel").Visibility=readyPath==""?Visibility.Collapsed:Visibility.Visible;
-        if(readyPath!="")Say("ReadyInfo",phase=="awaiting_password"?
-            "Backup saved on this PC. Enter the password above, then import without reconnecting your iPhone.":
-            "Backup saved. Check your password if encrypted, then retry the import without another USB transfer.");
+        B("ReadyImport").Content=needsPassword?"Unlock and import":"Import Ready Backup Now";
+        if(readyPath!="")Say("ReadyInfo",needsPassword?
+            (state=="error"?"Incorrect password. Try again above. Your backup is saved.":"Transfer saved. You can disconnect the iPhone. Enter the password above to finish."):
+            "Backup saved. Retry the import without another USB transfer.");
+        if(prompt && tabs.SelectedIndex==1 && Window.IsActive)FocusPassword();
         UpdateActions();
         var bar=Get<ProgressBar>("Progress");
         double percent=Convert.ToDouble(data["percent"]);
@@ -826,6 +899,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(original!="" && S(data,"message").StartsWith(original))details+=S(data,"message").Substring(original.Length);
             if(!On(data,"include_media"))details+="\nMessages only. Existing media was kept.";
         }
+        if(S(data,"credential_notice")!="")details+="\n"+S(data,"credential_notice");
         Say("ProgressLabel",details+counts);
         UpdateLog(data);
         string key=logSession+":"+state+":"+readyPath;

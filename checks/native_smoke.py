@@ -6,13 +6,14 @@ import threading
 from unittest.mock import patch
 
 from whatsapp_vault.config import VaultConfig
+from whatsapp_vault.ios_importer import ImportReport
 from whatsapp_vault.server import VaultApp, VaultHTTPServer
 
 
 def main():
     with tempfile.TemporaryDirectory() as temp, patch(
         "whatsapp_vault.usb_automation.WindowsPassword.read", return_value=None
-    ):
+    ), patch("whatsapp_vault.usb_automation.WindowsPassword.write") as save:
         from whatsapp_vault.cloud_sync import connect_beta, inspect_destination, sync_with_shared_folder
         from whatsapp_vault.db import VaultDB
         # Windows runners can supply a short (8.3) alias for TEMP.
@@ -27,12 +28,13 @@ def main():
         from whatsapp_vault.usb_sync import USBJobState
         import plistlib
         saved = app.usb_manager.staging_root / "default" / "SAMPLE"
-        saved.mkdir(parents=True)
-        (saved / "Manifest.db").write_bytes(b"synthetic")
-        (saved / "Manifest.plist").write_bytes(plistlib.dumps({"IsEncrypted": True}))
+        for device in (saved, saved.with_name("OTHERPHONE")):
+            device.mkdir(parents=True)
+            (device / "Manifest.db").write_bytes(b"synthetic")
+            (device / "Manifest.plist").write_bytes(plistlib.dumps({"IsEncrypted": True}))
         app.usb_manager._state = USBJobState(
             status="completed", phase="awaiting_password", percent=100, backup_saved=True,
-            message="Saved on this PC", ready_path=str(saved),
+            message="Saved on this PC", ready_path=str(saved), udid="SAMPLE",
             logs=[f"Synthetic event {i}" for i in range(201)],
         )
         automatic = app.auto_sync
@@ -47,6 +49,13 @@ def main():
                 assert sync_with_shared_folder(peer, folder).messages_pushed == 1
             return result
 
+        def import_sample(db, path, **kwargs):
+            assert path == saved and kwargs["backup_password"] == "test-only"
+            db.insert_message(chat_jid="123@s.whatsapp.net", chat_title="Sample",
+                              timestamp=1700000600, body="Resumed encrypted transfer")
+            db.refresh_all_chat_stats()
+            return ImportReport(source="ios_usb", messages_added=1)
+
         app.auto_sync = deliver_after_launch
         server = VaultHTTPServer(app)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -55,12 +64,24 @@ def main():
                 app.db.insert_message(chat_jid="123@s.whatsapp.net", chat_title="Sample",
                                       timestamp=1700000000+n, from_me=n % 2 == 0, body=f"Sample message {n}")
             app.db.refresh_all_chat_stats()
-            result = subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-File", "checks/native_smoke.ps1"],
-                           input=server.launch_url+"\n", text=True, check=False, timeout=55,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+            with patch("whatsapp_vault.usb_sync.import_itunes_backup_folder", import_sample), patch.object(
+                app.usb_manager, "start_backup"
+            ) as start:
+                result = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-STA", "-File", "checks/native_smoke.ps1"],
+                    input=server.launch_url+"\n", text=True, check=False, timeout=55,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
             print(ascii(result.stdout))
             result.check_returncode()
+            start.assert_not_called()
+            save.assert_called_once_with(dict(udid="SAMPLE", enabled=False, password="test-only", include_media=False))
+            assert not app.usb_auto.enabled
             assert next((folder / "Chats").glob("*/INDEX.md")).is_file()
+            assert any("Resumed encrypted transfer" in page.read_text(encoding="utf-8")
+                       for page in (folder / "Chats").rglob("*.md"))
+            assert sync_with_shared_folder(peer, folder).messages_pulled == 1
         finally:
             server.shutdown()
             server.server_close()

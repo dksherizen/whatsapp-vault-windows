@@ -1,6 +1,6 @@
 # WhatsApp Vault 2.0 for Windows
 
-[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.1/WhatsApp-Vault-Setup-2.0.1.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.1/WhatsAppVault-Windows-Portable.zip) · [Previous release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
+[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.2/WhatsApp-Vault-Setup-2.0.2.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.2/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
 
 Search iPhone WhatsApp history, preserve original attachments and keep PCs in sync through a private folder. Version 2.0 installs alongside 1.x and reuses the 2.0 preview profile.
 
@@ -10,7 +10,11 @@ Choose **Storage → Choose folder**, pick an empty private folder and select **
 
 Existing 2.0 pairings automatically create readable files on the next sync. Choose **Storage → Open AI-readable chats** and start with `chats_index.csv`. Anyone with folder access can read these files. Changing to a different folder leaves the previous copy in place. The working database stays private on this PC.
 
-On **Backup**, Vault now shows the current step and its percentage when available. When a transfer has finished but still needs a password, enter it and choose **Import Ready Backup Now**. To reuse a saved copy after restarting Vault, select it under **Existing backup** and choose **Import all without USB**. Only start Quick Backup or Media Backup to fetch changes from the iPhone.
+On **Backup**, choose **Quick Backup** or **Media Backup** once. Vault imports the transfer, updates your archive and applies your saved sync settings. Each step shows a percentage when available. For encrypted backups, enter your iPhone backup password when prompted and press **Enter**. If the transfer has already finished, you can disconnect the phone.
+
+Choose **Remember password on this PC** to save the password for this iPhone in Windows Credential Manager after a successful encrypted import. Future USB backups for this phone can use it automatically. Starting a new backup on connection is a separate option.
+
+If you quit with a saved transfer still waiting for import, choose **Backup → Existing backup → Import all without USB**. Enter the password above if needed. Your previous transfer stays on this PC.
 
 **Copy full log** and **Save log** include every recorded event in the current session. Review the text for private details before sharing. Version 2.0 uses the same local profile as Preview 3.
 

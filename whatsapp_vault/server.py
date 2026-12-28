@@ -909,8 +909,11 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     raise ValueError("Invalid chat selection mode.")
                 if body.get("password") is not None and not isinstance(body["password"], str):
                     raise ValueError("Invalid backup password.")
+                remember = body.get("remember_password", False)
+                if type(remember) is not bool or (remember and (pick or not body.get("password"))):
+                    raise ValueError("Enter a password for a standard iPhone backup to remember it.")
                 if body.get("use_saved") is True:
-                    if pick or body.get("password") is not None:
+                    if pick or body.get("password") is not None or remember:
                         raise ValueError("Saved passwords are for standard USB backups only.")
                     self._send_json(app.usb_auto.start_saved(
                         body.get("udid"), include_media=include_media,
@@ -923,6 +926,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     include_media=not pick and include_media,
                     incremental=bool(body.get("incremental", True)),
                     backup_password=body.get("password") or None,
+                    remember_verified=app.usb_auto.remember_after_import(body.get("udid")) if remember else None,
                 )
                 self._send_json(state)
                 return
@@ -946,6 +950,15 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     pw = body.get("backup_password")
                     if pw is None:
                         pw = body.get("password")
+                    remember = body.get("remember_password", False)
+                    session = body.get("ready_session")
+                    if session is not None:
+                        self._check_expected_filter(body, required=True, allow_empty=True)
+                        if not isinstance(session, str) or not session or not body.get("path"):
+                            raise ValueError("Choose the completed backup again.")
+                    if type(remember) is not bool or (remember and (
+                            not isinstance(pw, str) or not pw or not body.get("path") or include_jids is not None)):
+                        raise ValueError("Choose a complete iPhone backup and enter its password.")
                     pw_str = str(pw) if pw else None
                     try:
                         report = app.usb_manager.import_staged_backup(
@@ -953,6 +966,8 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                             udid=str(body.get("udid") or "") or None,
                             backup_password=pw_str,
                             include_jids=include_jids,
+                            ready_session=session,
+                            remember_verified=app.usb_auto.remember_after_import(body.get("udid")) if remember else None,
                         )
                     finally:
                         pw_str = None
