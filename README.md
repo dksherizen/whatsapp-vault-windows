@@ -4,6 +4,8 @@
 
 Search iPhone WhatsApp history, preserve original attachments and keep PCs in sync through a private folder. Version 2.0 installs alongside 1.x and reuses the 2.0 preview profile.
 
+Version 2.0.5 shows iPhone, import and folder progress across all tabs. See the [progress and offline backup guide](BETA.md#follow-a-backup-from-any-tab).
+
 ## One folder for your Vault
 
 Choose **Storage → Choose folder**, pick an empty private folder and select **Save and continue**. Local folders work offline. To sync across PCs, pick the same shared folder on both. Vault writes original files to `media`, sync data to `bundles` and readable Markdown and CSV pages to `Chats/PC-…`. Each PC maintains its own pages for its selected chats.

@@ -1541,6 +1541,7 @@ class USBJobState:
             "protected_backup": self.protected_backup,
             "previous_path": self.previous_path,
             "message": self.message,
+            "elapsed": max(0, int((self.finished_at or time.time()) - self.started_at)) if self.started_at else 0,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "last_report": self.last_report,
@@ -1629,7 +1630,11 @@ class USBSyncManager:
         with self._lock:
             if log_session != self._state.log_session or not 0 <= log_from <= len(self._state.logs):
                 log_from = 0
-            return self._state.to_dict(log_from)
+            snapshot = self._state.to_dict(log_from)
+            if self._state.last_report and isinstance(self.last_import_hooks, dict):
+                snapshot["archive_warning"] = any(self.last_import_hooks.get(key) for key in
+                                                  ("ai_archive_error", "compact_error"))
+            return snapshot
 
     def is_pick_chats_path(self, path: str | Path) -> bool:
         """The same selection policy applies to all aliases of a staged pick source."""

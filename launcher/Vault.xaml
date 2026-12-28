@@ -20,10 +20,18 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.4"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.5"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0</TextBlock>
   </DockPanel>
+  <StackPanel DockPanel.Dock="Top" Margin="10,0,10,5">
+   <TextBlock Name="PhoneActivity" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#006D60"/>
+   <ProgressBar Name="PhoneActivityBar" Height="4" Margin="0,4" Visibility="Collapsed" Foreground="#00796B"/>
+   <TextBlock Name="SavedActivity" TextWrapping="Wrap" Visibility="Collapsed" Foreground="#006D60"/>
+   <ProgressBar Name="SavedActivityBar" Height="4" Margin="0,4" Visibility="Collapsed" Foreground="#00796B"/>
+   <TextBlock Name="FolderActivity" TextWrapping="Wrap" Visibility="Collapsed" Foreground="#254E62"/>
+   <ProgressBar Name="FolderActivityBar" Height="4" Margin="0,4" Visibility="Collapsed" Foreground="#327892"/>
+  </StackPanel>
   <TextBlock Name="Status" DockPanel.Dock="Bottom" Margin="10,10,10,0" TextWrapping="Wrap" Foreground="#45635D"/>
   <TabControl Name="Tabs" TabStripPlacement="Left" BorderThickness="0" Padding="12">
    <TabItem Header="Chats">

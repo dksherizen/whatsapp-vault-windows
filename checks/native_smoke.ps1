@@ -61,7 +61,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.4')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.5')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 Wait-View {$win.FindName('Stage').Text.Contains('100%') -and $win.FindName('ReadyPanel').IsVisible}
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedItem.Tag.udid -eq 'SAMPLE'}
@@ -104,6 +104,18 @@ $win.FindName('Tabs').SelectedIndex=1
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('PasswordHint').Text.Contains('press Enter')}
 Wait-View {$win.FindName('KeepPassword').IsVisible -and !$win.FindName('KeepPassword').IsChecked}
 Wait-View {$win.FindName('LegacyCsv').IsEnabled}
+Wait-View {$win.FindName('PhoneActivity').Text.Contains('Import pending') -and $win.FindName('FolderActivity').Text.Contains('Folder sync complete')}
+$sample=[System.Collections.Generic.Dictionary[string,object]]::new()
+$sample['state']='running'
+$sample['run']='test'
+$sample['stage']='Saving AI archive files'
+$sample['elapsed']=260
+$sample['done']=1500
+$sample['total']=6727
+$render=$type.GetMethod('RenderFolder',$flags)
+$render.Invoke($app,@($sample))
+if (!$win.FindName('FolderActivity').Text.Contains('22%') -or !$win.FindName('FolderActivity').Text.Contains('00:04:20') -or !$win.FindName('FolderActivityBar').IsVisible) {throw 'Missing archive progress on Backup'}
+Wait-View {$win.FindName('FolderActivity').Text.Contains('Folder sync complete')}
 $reminders=[System.Collections.Generic.List[string]]::new()
 $type.GetField('BackupReminder',$flags).SetValue($app,[Action[string]]{ param($message) $reminders.Add($message) })
 $checkReminder=$type.GetMethod('CheckReminder',$flags).Invoke($app,@())
@@ -138,5 +150,9 @@ Invoke-VaultButton Quick
 Wait-View {$win.FindName('UnlockLater').IsVisible -and $win.FindName('PasswordHint').Text.Contains('press Enter to start Quick Backup')}
 Invoke-VaultButton Full
 Wait-View {$win.FindName('PasswordHint').Text.Contains('press Enter to start Media Backup')}
+$win.Hide()
+$win.Show()
+$win.FindName('Tabs').SelectedIndex=0
+Wait-View {$win.FindName('PhoneActivity').IsVisible -and $win.FindName('PhoneActivity').Text.Contains('Import complete') -and $win.FindName('FolderActivity').IsVisible}
 $win.Hide()
 Write-Output 'Native views passed'

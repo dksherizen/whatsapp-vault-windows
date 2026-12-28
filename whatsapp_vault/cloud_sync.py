@@ -803,7 +803,10 @@ def sync_with_shared_folder(
 
             writing("Saving AI-readable chats")
             archive = build_ai_archive(db, pages, allowed_chat_ids=db.get_effective_sync_chat_ids(),
-                                       progress=writing, recent_day=today)
+                                       progress=writing, recent_day=today,
+                                       file_progress=(lambda n, total: progress("Saving AI archive files", n, total))
+                                       if progress else None)
+            writing("Verifying the AI archive and saving sync status")
             validate_sync_folder(db, sync_root)
             if not readable_indexes_present(pages):
                 raise OSError("Readable chat indexes are incomplete. Vault will retry.")

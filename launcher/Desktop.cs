@@ -189,21 +189,17 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             }
         };
         folderTimer.Interval=TimeSpan.FromSeconds(1);
-        folderTimer.Tick+=async (s,e)=>await PollFolder();
+        folderTimer.Tick+=async (s,e)=>await Task.WhenAll(PollFolder(),PollPhone());
         folderTimer.Start();
         timer.Interval=TimeSpan.FromSeconds(1);
         timer.Tick+=async(s,e)=>{
             if(DateTime.UtcNow>=nextSync) await AutoSync();
-            if(polling)return;
-            polling=true;
-            if((tabs.SelectedIndex==1 && Window.IsVisible) || ticks%8==0) await Run(UsbStatus);
             if(BackupReminder!=null && ticks%300==0 && !usbBusy)await Run(CheckReminder);
             ++ticks;
             if(tabs.SelectedIndex==2 && ticks%5==0 && Window.IsVisible) await Run(async()=>{
                 var state=await Api("enrich/status");
                 Say("Enrichment",S(state,"status")+"  "+S(state,"message"));
             });
-            polling=false;
         };
         timer.Start();
     }
@@ -913,6 +909,40 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(tabs.SelectedIndex==2)await Archive();
         if(chat!=null)await Page("latest");
     }
+    async Task PollPhone(){
+        if(polling || (!Window.IsVisible && ticks%8!=0 && !usbBusy))return;
+        polling=true;
+        try{ await UsbStatus(); }
+        catch(Exception){Activity("PhoneActivity","iPhone   ·   Waiting for a status update",0);}
+        finally{polling=false;}
+    }
+    // Measure only an uninterrupted step. A USB progress value can restart mid-transfer.
+    sealed class Estimate {
+        string key="";
+        double initial,previous,start,last;
+        readonly System.Diagnostics.Stopwatch watch=System.Diagnostics.Stopwatch.StartNew();
+        internal string Remaining(string step,double percent){
+            double now=watch.Elapsed.TotalSeconds;
+            if(key!=step || percent<previous || percent<=0){
+                key=step;initial=previous=percent;start=last=now;
+            }
+            if(percent<=0)return "   ·   Time left unknown";
+            if(percent>=100)return "   ·   Finishing step";
+            if(percent>previous){previous=percent;last=now;}
+            if(now-last>30)return "   ·   Waiting for progress";
+            if(percent<=initial || now-start<3)return "   ·   Estimating time left…";
+            double left=(100-percent)*(now-start)/(percent-initial);
+            return "   ·   About "+Duration(Math.Ceiling(left))+" left in step";
+        }
+    }
+    readonly Estimate phoneEstimate=new Estimate(), folderEstimate=new Estimate();
+    void Activity(string name,string text,double percent){
+        Say(name,text);
+        Get<TextBlock>(name).Visibility=text==""?Visibility.Collapsed:Visibility.Visible;
+        var bar=Get<ProgressBar>(name+"Bar");
+        bar.Value=percent;
+        bar.Visibility=percent>0?Visibility.Visible:Visibility.Collapsed;
+    }
     async Task UsbStatus(){
         int request=++statusRequest;
         var data=await Api("usb/status?log_session="+logSession+"&log_from="+logCount);
@@ -961,6 +991,24 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(On(data,"automatic"))stage="Automatic · "+AutoMode(On(data,"include_media"))+"   ·   "+stage;
         if(percent>0 && phase!="error")stage+="   ·   "+percent.ToString("0.#")+"%";
         else if(active)stage+="   ·   No percentage available yet";
+        if(active && phase=="listing")stage="Waiting for iPhone to report changes";
+        if(active && (phase=="archiving" || phase=="importing" || phase=="syncing"))
+            stage=S(data,"message")+(percent>0?"   ·   "+percent.ToString("0.#")+"%":"");
+        if(state=="idle" && folderRunning)stage="iPhone idle   ·   Folder sync running above";
+        string phone=state=="idle"?"":stage;
+        if(state=="idle" && Get<TextBlock>("Status").Text.Contains("A USB operation is still running")){
+            Say("Status","");
+        }
+        if(active){
+            phone+="   ·   Elapsed "+Duration(data["elapsed"])+phoneEstimate.Remaining(S(data,"log_session")+phase,percent);
+            if(Get<TextBlock>("Status").Text.Contains("A USB operation is still running"))Say("Status","");
+        }else if(state=="completed" && phase=="completed"){
+            phone+="   ·   "+Duration(data["elapsed"]);
+            if(Value(data,"finished_at")!=null)phone+="   ·   "+When(data,"finished_at");
+            if(On(data,"archive_warning"))phone+="   ·   Archive needs attention";
+            if(S(data,"media_notice")!="")phone+="   ·   Media pending";
+        }
+        Activity("PhoneActivity",phone==""?"":"iPhone   ·   "+phone,active?percent:0);
         Say("Stage",stage);
         string counts=state=="running"?"   ·   "+S(data,"kept_files")+" files saved   ·   "+S(data,"discarded_files")+" skipped":"";
         var report=Value(data,"last_report") as Row;
@@ -982,6 +1030,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(On(data,"automatic") && S(data,"transfer_mode")=="full" && S(data,"full_reason")!="")
             details+="\n"+S(data,"full_reason")+".";
         if(S(data,"credential_notice")!="")details+="\n"+S(data,"credential_notice");
+        if(state=="idle" && folderRunning)details="You can follow folder progress on every tab.";
         Say("ProgressLabel",details+counts);
         UpdateLog(data);
         string key=logSession+":"+state+":"+readyPath;
@@ -1179,58 +1228,82 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(On(report,"ai_cleanup_pending"))info+="\nArchive cleanup pending. Earlier shared copies may still be readable.";
         Say("SyncInfo",info);
     }
+    readonly Estimate savedEstimate=new Estimate();
+    void SavedActivity(Row saved){
+        if(saved==null){Activity("SavedActivity","",0);return;}
+        double n=Convert.ToDouble(saved["done"]), total=Convert.ToDouble(saved["total"]);
+        double pct=total>0?100*n/total:0;
+        string step=S(saved,"stage");
+        string label="Apple backup   ·   "+step+"   ·   Elapsed "+Duration(saved["elapsed"]);
+        if(total>0)label+=String.Format("   ·   {0:N0} of {1:N0}   ·   {2:0.#}%",n,total,pct);
+        Activity("SavedActivity",label+savedEstimate.Remaining(S(saved,"start")+step.Split('·')[0]+total,pct),pct);
+    }
     async Task PollFolder(){
-        if(folderPolling || (!folderRunning && (tabs.SelectedIndex!=2 || !Window.IsVisible)))return;
+        if(folderPolling || (!Window.IsVisible && !folderRunning && !autoRunning && !manualSync))return;
         folderPolling=true;
         int current=pairing;
         try{
             var data=await Api("sync/progress");
             if(current!=pairing)return;
-            string run=S(data,"run"), state=S(data,"state");
-            if(state=="idle"){
-                if(folderRunning){folderRunning=false;FolderControls();}
-                return;
-            }
-            if(state!="running" && lastRenderedRun==run)return;
-            folderRunning=state=="running";
-            FolderControls();
-            var bar=Get<ProgressBar>("FolderBar");
-            string elapsed=Duration(data["elapsed"]);
-            if(folderRunning){
-                long total=Convert.ToInt64(data["total"]),done=Convert.ToInt64(data["done"]);
-                bar.Visibility=total>0?Visibility.Visible:Visibility.Collapsed;
-                string step=S(data,"stage");
-                string counts="Elapsed "+elapsed;
-                if(total>0){
-                    bar.Value=100.0*done/total;
-                    step+="   ·   "+Math.Floor(bar.Value)+"% of this step";
-                    counts=String.Format("{0:N0} of {1:N0} processed   ·   {2:N0} left   ·   ",done,total,total-done)+counts;
-                }
-                Say("FolderStage",step);
-                Say("FolderCounts",counts);
-                Say("SyncInfo",S(data,"stage").Contains("outgoing originals")?
-                    "Vault checks attachments before writing the messages. You can leave it running in the tray.":
-                    "You can use Chats or close the window to keep syncing in the tray.");
-                return;
-            }
-            lastRenderedRun=run;
-            bar.Visibility=Visibility.Collapsed;
-            if(state=="failed"){
-                Say("FolderStage","Folder sync interrupted");
-                Say("FolderCounts","Check the folder and your sync app. Vault will retry automatically.");
-                Say("SyncInfo","");
-                return;
-            }
-            var report=(Row)data["report"];
-            ShowTransfer(report);
-            bool complete=state=="complete";
-            Say("FolderStage",complete?"Folder up to date   ·   100%":"Some changes still pending");
-            Say("FolderCounts","Elapsed "+elapsed+(complete?"":"   ·   Vault will retry automatically."));
-            if(complete)Say("Mode","Saved to");
-            if(complete)Say("LastSuccess","Last successful folder sync on this PC   ·   "+When(report,"synced_at"));
+            SavedActivity(Value(data,"saved_import") as Row);
+            RenderFolder(data);
         }catch(Exception){
+            lastRenderedRun="";
+            Activity("FolderActivity","Folder   ·   Waiting for a progress update",0);
             Say("FolderCounts","Waiting for a progress update from Vault…");
         }finally{folderPolling=false;}
+    }
+    void RenderFolder(Row data){
+        string run=S(data,"run"), state=S(data,"state");
+        if(state=="idle"){
+            Activity("FolderActivity","",0);
+            lastRenderedRun="";
+            if(folderRunning){folderRunning=false;FolderControls();}
+            return;
+        }
+        if(state!="running" && !folderRunning && lastRenderedRun==run+state)return;
+        folderRunning=state=="running";
+        FolderControls();
+        var bar=Get<ProgressBar>("FolderBar");
+        string elapsed=Duration(data["elapsed"]);
+        if(folderRunning){
+            long total=Convert.ToInt64(data["total"]),done=Convert.ToInt64(data["done"]);
+            bar.Visibility=total>0?Visibility.Visible:Visibility.Collapsed;
+            string step=S(data,"stage");
+            string counts="Elapsed "+elapsed;
+            if(total>0){
+                bar.Value=100.0*done/total;
+                step+="   ·   "+Math.Floor(bar.Value)+"% of this step";
+                counts=String.Format("{0:N0} of {1:N0} processed   ·   {2:N0} left   ·   ",done,total,total-done)+counts;
+            }
+            counts+=folderEstimate.Remaining(run+S(data,"stage")+":"+total,total>0?bar.Value:0);
+            Activity("FolderActivity","Folder   ·   "+step+"   ·   "+counts,total>0?bar.Value:0);
+            Say("FolderStage",step);
+            Say("FolderCounts",counts);
+            Say("SyncInfo",S(data,"stage").Contains("outgoing originals")?
+                "Vault checks attachments before writing the messages. You can leave it running in the tray.":
+                "You can use Chats or close the window to keep syncing in the tray.");
+            return;
+        }
+        lastRenderedRun=run+state;
+        bar.Visibility=Visibility.Collapsed;
+        if(state=="failed"){
+            Activity("FolderActivity","Folder sync interrupted   ·   "+elapsed+"   ·   Check the drive",0);
+            Say("FolderStage","Folder sync interrupted");
+            Say("FolderCounts","Check the folder and your sync app. Vault will retry automatically.");
+            Say("SyncInfo","");
+            return;
+        }
+        var report=(Row)data["report"];
+        ShowTransfer(report);
+        bool complete=state=="complete";
+        Activity("FolderActivity",complete?
+            "Folder sync complete on this PC   ·   100%   ·   "+elapsed+"   ·   "+When(report,"synced_at")+"   ·   Check your cloud app for upload status":
+            (On(data,"index_pending")?"Local AI archive pending":"Folder changes pending")+"   ·   "+elapsed+"   ·   Vault will retry",0);
+        Say("FolderStage",complete?"Folder up to date   ·   100%":"Some changes still pending");
+        Say("FolderCounts","Elapsed "+elapsed+(complete?"":"   ·   Vault will retry automatically."));
+        if(complete)Say("Mode","Saved to");
+        if(complete)Say("LastSuccess","Last successful folder sync on this PC   ·   "+When(report,"synced_at"));
     }
     void ReviewPrivacy(){
         var panel=Get<Expander>("PrivacyPanel");

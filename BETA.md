@@ -1,8 +1,20 @@
-# WhatsApp Vault 2.0.4 for Windows
+# WhatsApp Vault 2.0.5 for Windows
 
 For a source checkout, install Python 3.12 and the packages in requirements.txt, then run start-windows.bat. For a portable build, extract the whole ZIP to a fresh local folder. Start WhatsAppVault.exe. The python and whatsapp_vault directories must remain alongside the program. The installer adds a separate WhatsApp Vault 2.0 shortcut. This build has no in-app release checks or installation options.
 
 The separate local profile lives under %LOCALAPPDATA%\WhatsAppVault-Beta2. An empty list on first launch is expected. There is no automatic import of the installed vault. Closing hides the window. Use Quit Vault 2.0 in the tray to exit.
+
+## Follow a backup from any tab
+
+Watch the progress lines above Chats, Backup and Storage. The iPhone and folder can work at the same time. Each line shows its current step and elapsed time. After measurable progress, Vault estimates the time left in that step. The phone may give no total while comparing files or waiting for confirmation. A transfer step reaching 100% can still be followed by import, archive updates and folder sync.
+
+Wait for import completion and, if paired, a completed folder pass on this PC. Pending work or an interrupted sync needs attention. The cloud provider reports when files reach its servers.
+
+## Preserve a separate offline iPhone
+
+With the owner's permission, use a fresh Windows account and leave its Vault local. Check Storage before import. A paired profile can share imported chats and media with everyone who has folder access. Keep the phone offline with Wi-Fi and cellular disabled. Avoid opening WhatsApp. With Apple Devices installed, connect over USB, unlock and trust the computer, and make an encrypted local device backup. Keep the password and preserve a separate copy of the completed backup before importing.
+
+In Backup, choose the Apple backup folder containing Manifest.db, enter its password and use **Import all without USB**. Check the local chats and attachments before reconnecting. Only content present in the backup can be recovered. Expiration timers can run offline. Vault is a readable archive and does not restore WhatsApp on a phone.
 
 ## Backup and import
 

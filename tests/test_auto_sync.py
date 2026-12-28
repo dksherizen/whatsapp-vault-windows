@@ -37,6 +37,7 @@ def test_auto_round_trip_and_retries(peers):
     a._refresh_after_import()
     with patch("whatsapp_vault.server.build_ai_archive", side_effect=OSError):
         assert b.auto_sync()["state"] == "index"
+    assert b.sync_snapshot()["state"] == "pending" and b.sync_snapshot()["index_pending"]
     check(b.db, 200, 4)
     assert b.auto_sync()["state"] == "checked"
     assert b.db.get_setting("auto_index_retry") == "0"
@@ -171,6 +172,11 @@ def test_progress_while_writing_and_merging_preserves_bundle(peers):
     events = []
     for app in (a, b):
         sync_with_shared_folder(app.db, folder, progress=lambda *args: events.append(args))
+    files = [(n, total) for stage, n, total in events if stage == "Saving AI archive files"]
+    assert sum(n == 0 for n, total in files) == 2
+    for n, total in files:
+        assert total > 0 and 0 <= n <= total
+    assert files[-1][0] == files[-1][1]
     for prefix in ("Writing messages", "Merging incoming"):
         steps = [(done, total) for stage, done, total in events if stage.startswith(prefix)]
         assert steps[0] == (0, 1001) and steps[-1] == (1001, 1001)
@@ -321,3 +327,28 @@ def test_readable_archive_keeps_available_text_when_media_is_delayed(peers):
     with pytest.raises(ValueError):
         b.resolve_allowed_folder("readable_chats")
     assert pages.exists()
+
+
+def test_saved_apple_progress_and_usb_progress_are_independent(peers):
+    from whatsapp_vault.usb_sync import USBJobState
+
+    app, _, folder = peers
+    app.usb_manager._state = USBJobState(status="running", phase="comparing", started_at=100, percent=0)
+
+    def read(db, path, **kwargs):
+        kwargs["progress_callback"](20, 100, 2)
+        saved = app.sync_snapshot()["saved_import"]
+        assert saved["done"] == 20 and saved["total"] == 100
+        assert "2 media" in saved["stage"] and str(folder) not in str(saved)
+        assert app.usb_manager.get_state()["phase"] == "comparing"
+        raise ValueError("synthetic interrupted read")
+
+    with patch("whatsapp_vault.server.import_itunes_backup_folder", read), pytest.raises(ValueError):
+        app.import_apple_folder(folder)
+    assert "saved_import" not in app.sync_snapshot()
+    app.usb_manager._state = USBJobState(status="importing", phase="archiving", started_at=100)
+    app._archive_files(1500, 6727)
+    with patch("whatsapp_vault.usb_sync.time.time", return_value=360):
+        status = app.usb_manager.get_state()
+    assert status["elapsed"] == 260 and status["percent"] == 22.3
+    assert "1,500 of 6,727" in status["message"]

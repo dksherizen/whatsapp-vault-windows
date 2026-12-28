@@ -100,6 +100,7 @@ class VaultApp:
         self.sync_lock = threading.RLock()
         # Immutable snapshots let the desktop poll even during a bulk SQLite write.
         self.folder_progress = {"state": "idle", "run": ""}
+        self.saved_import = None
         # Media reviews never cache a backup password.
         self.pending_media: MediaPlan | None = None
         self.ai_archive_dir = self.config.data_dir / "ai-archive"
@@ -187,7 +188,29 @@ class VaultApp:
         snapshot = self.folder_progress.copy()
         if snapshot["state"] == "running":
             snapshot["elapsed"] = int(time.monotonic() - snapshot.pop("start"))
+        saved = self.saved_import
+        if saved:
+            snapshot["saved_import"] = dict(saved, elapsed=int(time.monotonic() - saved["start"]))
         return snapshot
+
+    def import_apple_folder(self, target, **options):
+        """Called under sync_lock. Keep external imports separate from the USB log."""
+        start = time.monotonic()
+
+        def update(stage, done=0, total=0):
+            self.saved_import = dict(start=start, stage=stage, done=done, total=total)
+
+        update("Opening Apple backup")
+        try:
+            report = import_itunes_backup_folder(
+                self.db, target, **options,
+                progress_callback=lambda n, total, media: update(
+                    f"Importing messages · {media:,} media added", n, total))
+            update("Updating archive and saved folder")
+            return report
+        except Exception:
+            self.saved_import = None
+            raise
 
     def auto_sync(self) -> dict[str, Any]:
         """One desktop timer pass. Never queue behind an import or pair a folder."""
@@ -210,7 +233,7 @@ class VaultApp:
                 report.bundles_pulled or report.messages_pulled or self.db.get_setting("auto_index_retry") == "1"
             ):
                 try:
-                    build_ai_archive(self.db, self.ai_archive_dir, full_rebuild=False, automatic=True)
+                    self._incoming_archive()
                     self.db.set_setting("auto_index_retry", "0")
                 except Exception:
                     self.db.set_setting("auto_index_retry", "1")
@@ -220,6 +243,30 @@ class VaultApp:
         finally:
             self.sync_lock.release()
 
+    def _incoming_archive(self):
+        # Keep the shared pass visible until incoming messages are indexed locally.
+        saved = self.folder_progress
+        start = time.monotonic() - saved.get("elapsed", 0)
+
+        def update(stage, done=0, total=0):
+            self.folder_progress = dict(state="running", run=saved["run"], start=start,
+                                        stage=stage, done=done, total=total)
+
+        update("Updating local AI archive")
+        try:
+            return build_ai_archive(self.db, self.ai_archive_dir, full_rebuild=False, automatic=True,
+                                    progress=update, file_progress=lambda n, total: update(
+                                        "Saving local AI archive files", n, total))
+        except Exception:
+            saved = dict(saved, state="pending", index_pending=True)
+            raise
+        finally:
+            self.folder_progress = dict(saved, elapsed=int(time.monotonic() - start))
+
+    def _archive_files(self, done, total):
+        self.usb_manager._phase("archiving", f"Saving local AI archive files: {done:,} of {total:,}",
+                                100 * done / total)
+
     def _refresh_after_import(self, *, usb: bool = False) -> dict[str, Any]:
         """Refresh the AI archive and push to the shared folder when configured."""
         out: dict[str, Any] = {}
@@ -228,9 +275,15 @@ class VaultApp:
             try:
                 if usb:
                     self.usb_manager._phase("archiving", "Updating the local AI archive with imported chats…")
+                files = self._archive_files if usb else None
+                if not usb and self.saved_import:
+                    def files(done, total):
+                        self.saved_import = dict(self.saved_import, stage="Saving local AI archive files",
+                                                 done=done, total=total)
                 rep = build_ai_archive(
                     self.db, self.ai_archive_dir, full_rebuild=False, automatic=True,
                     progress=(lambda text: self.usb_manager._phase("archiving", text)) if usb else None,
+                    file_progress=files,
                 )
                 out["ai_archive"] = rep.to_dict()
             except Exception as exc:
@@ -247,9 +300,7 @@ class VaultApp:
                     out["cloud_sync"] = creport.to_dict()
                     if ai_on and self.db.get_setting("sync_v2_id") and (creport.bundles_pulled or creport.messages_pulled):
                         try:
-                            out["ai_archive"] = build_ai_archive(
-                                self.db, self.ai_archive_dir, full_rebuild=False, automatic=True
-                            ).to_dict()
+                            out["ai_archive"] = self._incoming_archive().to_dict()
                         except Exception as exc:
                             out["ai_archive_error"] = str(exc)
                 except Exception as exc:
@@ -1102,8 +1153,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                             raise ValueError("Select at least one chat before importing.")
                     if kind == "itunes_backup" or (target.is_dir() and (target / "Manifest.db").is_file()):
                         try:
-                            report = import_itunes_backup_folder(
-                                app.db,
+                            report = app.import_apple_folder(
                                 target,
                                 include_jids=include_jids,
                                 backup_password=pw_str,
@@ -1131,9 +1181,12 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                             "a ChatStorage.sqlite file, or an exported WhatsApp .zip/.txt file."
                         )
 
-                    if text_only:
-                        _remember_selection(app.db, target, body, include_jids)
-                    hooks = app._post_import_hooks(report)
+                    try:
+                        if text_only:
+                            _remember_selection(app.db, target, body, include_jids)
+                        hooks = app._post_import_hooks(report)
+                    finally:
+                        app.saved_import = None
                     self._send_json({"report": report.to_dict(), "hooks": hooks, "sync_filter": app.db.get_sync_filter()})
                     return
 

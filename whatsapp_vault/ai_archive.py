@@ -495,6 +495,7 @@ def build_ai_archive(
     portable: bool = False,
     allowed_chat_ids: Optional[Iterable[int]] = None,
     progress: Callable[[str], None] | None = None,
+    file_progress: Callable[[int, int], None] | None = None,
     automatic: bool = False, recent_day=None,
 ) -> AIArchiveReport:
     """Build or incrementally refresh the Markdown and CSV archive at target_dir.
@@ -511,7 +512,7 @@ def build_ai_archive(
     with tempfile.TemporaryDirectory(prefix="wavault-csv-") as tmp:
         report = _build_archive(
             db, root, Path(tmp),
-            full_rebuild, portable, allowed_chat_ids, progress=progress, automatic=automatic, recent_day=recent_day,
+            full_rebuild, portable, allowed_chat_ids, progress=progress, file_progress=file_progress, automatic=automatic, recent_day=recent_day,
         )
     return report
 
@@ -530,6 +531,7 @@ def _build_archive(
     db: VaultDB, root: Path, scratch: Path, full_rebuild: bool, portable: bool,
     allowed_chat_ids: Optional[Iterable[int]], snapshot: _Snapshot | None = None,
     progress: Callable[[str], None] | None = None,
+    file_progress: Callable[[int, int], None] | None = None,
     automatic: bool = False, recent_day=None,
 ) -> AIArchiveReport:
     _check_target(root / ".ai-archive-state.json")
@@ -763,10 +765,15 @@ def _build_archive(
                         stale.append(page)
     if files_written or stale:
         _atomic_write_text(state_file, '{"complete":false}\n')
+        total = len(files_written)
+        if total and file_progress:
+            file_progress(0, total)
         for number, (path, content) in enumerate(files_written.items(), 1):
-            if progress and (number == 1 or number % 100 == 0):
-                progress(f"Saving AI archive files: {number:,} of {len(files_written):,}…")
             _atomic_write_text(path, content)
+            if file_progress:
+                file_progress(number, total)
+            elif progress and (number == 1 or number % 100 == 0 or number == total):
+                progress(f"Saving AI archive files: {number:,} of {total:,}…")
             if local and path.parent.parent != root and path.parent != root:
                 inventory[path.relative_to(root).as_posix()] = _stamp(path.stat())
         for path in stale:
