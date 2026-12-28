@@ -12,7 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from whatsapp_vault import usb_sync as usb
-from whatsapp_vault.cloud_sync import connect_beta, sync_with_shared_folder
+from whatsapp_vault.cloud_sync import connect_beta, readable_archive_path, sync_with_shared_folder
 from whatsapp_vault.config import VaultConfig
 from whatsapp_vault.db import VaultDB
 from whatsapp_vault.server import VaultApp
@@ -156,7 +156,9 @@ def test_plug_in_catches_up_from_previous_media_index_and_sends_changes_once(pho
                                (DEVICE, False, ["Message/Media/photo-2.jpg", "Message/Media/photo-3.jpg"]),
                                (DEVICE, False, [])]
     assert original.stat().st_mtime_ns == stamp
-    status = json.loads(next((phone.shared / "status").glob("PC-*.json")).read_bytes())
+    pages = readable_archive_path(phone.app.db, phone.shared)
+    status = json.loads((phone.shared / "status" / (pages.name + ".json")).read_bytes())
+    assert status["pc_id"] == pages.name and phone.shared / status["archive_path"] == pages
     assert status["total_messages"] == 3 and status["sync_state"] == "complete"
     index = json.loads((phone.shared / status["archive_path"] / "index.json").read_bytes())
     assert index["totals"]["media_references"] == 3

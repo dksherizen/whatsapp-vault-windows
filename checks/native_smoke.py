@@ -22,7 +22,7 @@ def main():
             read.return_value = record
 
         save.side_effect = store
-        from whatsapp_vault.cloud_sync import connect_beta, inspect_destination, sync_with_shared_folder
+        from whatsapp_vault.cloud_sync import connect_beta, inspect_destination, readable_archive_path, sync_with_shared_folder
         from whatsapp_vault.db import VaultDB
         # Windows runners can supply a short (8.3) alias for TEMP.
         temp = Path(temp).resolve()
@@ -92,12 +92,17 @@ def main():
             assert not app.usb_auto.enabled
             assert app.db.get_setting("last_backup_reminder")
             assert app.db.get_setting("archive_time_zone") == "America/Chicago"
-            status = json.loads(next((folder / "status").glob("PC-*.json")).read_bytes())
+            # Either PC can come first in the directory. Check the one whose preferences we changed.
+            pages = readable_archive_path(app.db, folder)
+            peer_pages = readable_archive_path(peer, folder)
+            assert pages != peer_pages and (folder / "status" / (peer_pages.name + ".json")).is_file()
+            status = json.loads((folder / "status" / (pages.name + ".json")).read_bytes())
+            assert status["pc_id"] == pages.name
             assert status["pc_name"] == "Sample PC" and status["time_zone"] == "America/Chicago"
             assert len(status["recent"]) == 14 and status["total_messages"] == 322
-            assert next((folder / "Chats").glob("*/INDEX.md")).is_file()
+            assert (pages / "INDEX.md").is_file()
             assert any("Resumed encrypted transfer" in page.read_text(encoding="utf-8")
-                       for page in (folder / "Chats").rglob("*.md"))
+                       for page in pages.rglob("*.md"))
             assert sync_with_shared_folder(peer, folder).messages_pulled == 1
         finally:
             server.shutdown()
