@@ -65,7 +65,7 @@
       <div class="sidebar-foot">
         <button id="update-open" class="theme-btn" type="button">Check for updates</button>
         <button id="theme-toggle" class="theme-btn" type="button">Dark mode</button>
-        <div class="foot-meta" id="sidebar-version">Offline · v2.0.3</div>
+        <div class="foot-meta" id="sidebar-version">Offline · v2.0.4</div>
       </div>
     </aside>
 
@@ -342,8 +342,13 @@
               <p class="muted-text">Windows Credential Manager keeps the password for your Windows account on this PC. Apps running as you may be able to use it.</p>
               <label class="inline-check">
                 <input type="checkbox" autocomplete="off" id="usb-on-connect">
-                <span>Run Quick Backup for all chats when I connect this iPhone by USB</span>
+                <span>Back up all chats automatically when I connect this iPhone by USB</span>
               </label>
+              <label class="inline-check">
+                <input type="checkbox" autocomplete="off" id="usb-auto-media">
+                <span>Include attachments in automatic backups</span>
+              </label>
+              <p class="muted-text">Vault requests changes since the last Media Backup. The first transfer can be large, and iOS can require a full transfer. Your saved sharing settings apply to attachments.</p>
               <p class="muted-text" id="usb-auto-scope"></p>
               <p class="muted-text" id="usb-windows-status" role="status"></p>
             </div>

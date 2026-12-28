@@ -1097,18 +1097,23 @@
     $("usb-forget-password").classList.toggle("hidden", !saved && !usbWindows.notice);
     $("usb-forget-password").disabled = busy || savingUsb;
     const toggle = $("usb-on-connect");
+    const media = $("usb-auto-media");
     toggle.disabled = Boolean(!saved || busy || savingUsb || wrong);
-    if (!savingUsb) toggle.checked = Boolean(usbWindows.enabled);
+    media.disabled = toggle.disabled;
+    if (!savingUsb) {
+      toggle.checked = Boolean(usbWindows.enabled);
+      media.checked = Boolean(usbWindows.include_media);
+    }
     $("usb-auto-scope").textContent = (usbWindows.enabled
-      ? "On for " + label + " · Quick Backup only."
-      : (saved ? "" : "Save a password first. ") + "Turning this on starts Quick Backup immediately if connected.") +
+      ? "On for " + label + (usbWindows.include_media ? " · Messages + media." : " · Messages only.")
+      : (saved ? "" : "Save a password first. ") + "Turning on automatic backup can start a transfer immediately if connected.") +
       " Vault requests changes first and uses your saved sync settings. Keep Vault running in the tray. Unlock the iPhone if prompted.";
     $("usb-windows-status").textContent = usbWindows.notice || "";
   }
 
   async function configureUsb(action) {
     const body = { action, udid: usbWindows.udid, enabled: $("usb-on-connect").checked,
-      include_media: false };
+      include_media: $("usb-auto-media").checked };
     if (action === "save") {
       if (!$("usb-password").value) {
         showBackupPassword("usb", true);
@@ -1295,6 +1300,11 @@
     if (waiting && st.activity_age >= 15) {
       message += " Last USB update " + fmtElapsed(st.activity_age) + " ago.";
       if (st.activity_age >= 60) message += " Keep it connected and check for a prompt. This can take several minutes.";
+    }
+    if (st.automatic) {
+      message = (st.include_media ? "Automatic · Messages + media. " : "Automatic · Messages only. ") + message;
+      if (st.media_notice && st.phase !== "error") message += " " + st.media_notice;
+      if (st.transfer_mode === "full" && st.full_reason) message += " " + st.full_reason + ".";
     }
     progress.textContent = message;
     progress.classList.toggle("result-note", missing > 0);
@@ -3587,6 +3597,7 @@
     $("usb-save-password").addEventListener("click", () => configureUsb("save"));
     $("usb-forget-password").addEventListener("click", () => configureUsb("forget"));
     $("usb-on-connect").addEventListener("change", () => configureUsb("update"));
+    $("usb-auto-media").addEventListener("change", () => configureUsb("update"));
     setInterval(() => {
       if (usbWindows.enabled && !state.usbPollTimer && !document.hidden && state.view === "import"
           && !state.usbBusy && !savingUsb && !state.importingStaged) loadUsbStatus();

@@ -76,7 +76,7 @@ def test_windows_usb_automation_is_opt_in_and_device_scoped(api, monkeypatch):
     auto.poll(set())
     auto.poll({"phone"})
     start.assert_called_once_with(udid="PHONE", incremental=True, include_media=False,
-                                  saved_usb=True, backup_password="synthetic-pass")
+                                  saved_usb=True, automatic=True, backup_password="synthetic-pass")
     auto.poll(set())
     auto.poll(set())
     auto.poll({"phone"})
@@ -102,6 +102,42 @@ def test_windows_usb_credential_failures_are_private(api, monkeypatch):
     assert not app.usb_auto.status()["enabled"]
     body["udid"] = "wrong"
     assert request("usb/automation", body)[0] == 400
+
+
+def test_media_choice_survives_restart_password_refresh_pause_and_manual_quick(api, monkeypatch):
+    request, app = api
+    store = Mock()
+    store.read.return_value = None
+    store.write.side_effect = lambda value: setattr(store.read, "return_value", value)
+    monkeypatch.setattr(UsbAutomation, "_watch", lambda self: None)
+    monkeypatch.setattr("whatsapp_vault.usb_automation.attached_phones", lambda: {"phone"})
+    start = Mock(return_value={"status": "running"})
+    monkeypatch.setattr(app.usb_manager, "start_backup", start)
+    app.usb_auto = UsbAutomation(app.usb_manager, store)
+    options = dict(udid="PHONE", enabled=True, include_media=True)
+    assert request("usb/automation", dict(options, action="save", password="synthetic-only"))[1]["include_media"]
+    auto = app.usb_auto = UsbAutomation(app.usb_manager, store)
+    assert auto.status()["include_media"] and auto.status()["enabled"]
+    assert auto.remember_after_import("PHONE")("PHONE", "synthetic-refresh")
+    auto.poll({"other"})
+    start.assert_not_called()
+    auto.poll({"phone"})
+    auto.poll({"phone"})
+    start.assert_called_once_with(udid="PHONE", include_media=True, incremental=True, saved_usb=True,
+                                  automatic=True, backup_password="synthetic-refresh")
+    assert request("usb/start", dict(udid="PHONE", use_saved=True))[0] == 200
+    assert not start.call_args.kwargs["include_media"] and not start.call_args.kwargs["automatic"]
+    assert auto.status()["include_media"]
+    assert request("usb/automation", dict(options, action="update", include_media="true"))[0] == 400
+    assert request("usb/automation", dict(options, action="update", udid="OTHER"))[0] == 400
+    assert not request("usb/automation", dict(options, action="update", enabled=False))[1]["enabled"]
+    auto.poll({"phone"})
+    assert start.call_count == 2 and auto.status()["include_media"]
+    assert request("usb/automation", dict(options, action="update", include_media=False))[0] == 200
+    auto.poll({"phone"})
+    assert start.call_count == 3 and not start.call_args.kwargs["include_media"]
+    assert "synthetic-refresh" not in str(auto.status())
+    assert not request("usb/automation", {"action": "forget"})[1]["include_media"]
 
 
 def test_quick_by_default_media_only_on_explicit_request(api, monkeypatch):
@@ -350,6 +386,10 @@ def test_reconnection_cannot_displace_a_pending_encrypted_import(api, monkeypatc
         )
         automatic.poll({"phone"})
         assert "password" in automatic.status()["notice"]
+        start.assert_not_called()
+        app.usb_manager._state.status = app.usb_manager._state.phase = "error"
+        automatic.poll({"phone"})
+        assert "Retry the saved import" in automatic.status()["notice"]
         start.assert_not_called()
 
 

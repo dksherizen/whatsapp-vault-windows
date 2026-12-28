@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone
 
 # Bump on a change to the page format, independent of the desktop app version.
-_FORMAT = 3
+ARCHIVE_FORMAT = 4
 # A Media.md layout change can reuse the saved chat/month totals, CSVs and
 # transcripts. Only re-read the rows with attachments on the first refresh.
 _MEDIA_FORMAT = 1
@@ -33,7 +33,7 @@ class ArchiveReuse:
         self.reused = {}
         self.dirty = {}
         self.old = {}
-        self.data = {"format": _FORMAT, "time_zone": time_zone, "media_format": _MEDIA_FORMAT, "filtered": filtered, "months": {}}
+        self.data = {"format": ARCHIVE_FORMAT, "time_zone": time_zone, "media_format": _MEDIA_FORMAT, "filtered": filtered, "months": {}}
         self.media = {}
         self.stamps = {}
         self.old_stamps = {}
@@ -43,7 +43,7 @@ class ArchiveReuse:
             cached = json.loads(cache)
             # A private receipt binds both the summary and the exact public
             # path/hash map. Never restore metadata supplied by a sync client.
-            if (cached["format"] == _FORMAT and cached["filtered"] == filtered and cached.get("time_zone") == time_zone
+            if (cached["format"] == ARCHIVE_FORMAT and cached["filtered"] == filtered and cached.get("time_zone") == time_zone
                     and saved == self._receipts(cached, previous)):
                 self.old = cached
                 self.old_stamps = cached.get("stamps", {})

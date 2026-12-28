@@ -22,6 +22,7 @@ from typing import Any
 from .ai_archive import build_ai_archive, spreadsheet_text
 from .db import VaultDB
 from .media import SHA256_RE, base_media_type, valid_media_path
+from .system_events import readable_type
 
 MAX_INLINE_MEDIA_BYTES = 4 * 1024 * 1024
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -85,10 +86,10 @@ def _reaction_labels(msg: dict[str, Any]) -> list[str]:
 
 def export_json(db: VaultDB, chat_id: int | None = None) -> bytes:
     """Export one chat or the full archive as structured UTF-8 JSON."""
-    return _render_json(_collect(db, chat_id))
+    return _render_json(_collect(db, chat_id), extended=True)
 
 
-def _render_json(archive: _Archive) -> bytes:
+def _render_json(archive: _Archive, *, extended=False) -> bytes:
     media_seen: dict[str, dict[str, Any]] = {}
     chat_entries: list[dict[str, Any]] = []
 
@@ -116,7 +117,8 @@ def _render_json(archive: _Archive) -> bytes:
                 "sender_name": m.get("sender_name"),
                 "sender_jid": m.get("sender_jid"),
                 "from_me": bool(m.get("from_me")),
-                "message_type": m.get("message_type"),
+                "message_type": readable_type(m) if extended else m.get("message_type"),
+                **({"ios_message_type": m.get("ios_message_type")} if extended else {}),
                 "body": m.get("body"),
                 "reply_to_external_id": m.get("reply_to_external_id"),
                 "reply_preview": m.get("reply_preview"),
@@ -149,7 +151,7 @@ def _render_json(archive: _Archive) -> bytes:
 
 def export_csv(db: VaultDB, chat_id: int | None = None) -> bytes:
     """Export one chat or the full archive as UTF-8 CSV with Excel BOM."""
-    return _render_csv(_collect(db, chat_id))
+    return _render_csv(_collect(db, chat_id), extended=True)
 
 
 ARCHIVE_CSV_COLUMNS = [
@@ -169,14 +171,18 @@ def archive_csv_row(ch: dict[str, Any], m: dict[str, Any], filename: str) -> lis
     ]
 
 
-def _render_csv(archive: _Archive) -> bytes:
+def _render_csv(archive: _Archive, *, extended=False) -> bytes:
     # The Excel dialect's CRLF also quotes a bare CR inside a message.
     buf = io.StringIO(newline="")
     writer = csv.writer(buf, dialect="excel")
-    writer.writerow(ARCHIVE_CSV_COLUMNS)
+    # Keep the strictly verified portable v1 ZIP projection unchanged.
+    writer.writerow(ARCHIVE_CSV_COLUMNS + (["ios_message_type"] if extended else []))
     for ch in archive.chats:
         for m in archive.messages[int(ch["id"])]:
             row = archive_csv_row(ch, m, m.get("media_original_name") or "")
+            if extended:
+                row[ARCHIVE_CSV_COLUMNS.index("message_type")] = readable_type(m)
+                row.append(m.get("ios_message_type"))
             writer.writerow(map(spreadsheet_text, row))
     return ("\ufeff" + buf.getvalue()).encode("utf-8")
 

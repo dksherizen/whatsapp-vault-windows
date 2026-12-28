@@ -1,6 +1,6 @@
 # WhatsApp Vault 2.0 for Windows
 
-[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.3/WhatsApp-Vault-Setup-2.0.3.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.3/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
+[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.4/WhatsApp-Vault-Setup-2.0.4.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.4/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
 
 Search iPhone WhatsApp history, preserve original attachments and keep PCs in sync through a private folder. Version 2.0 installs alongside 1.x and reuses the 2.0 preview profile.
 
@@ -12,7 +12,11 @@ Existing 2.0 pairings automatically create readable files on the next sync. Choo
 
 On **Backup**, choose **Quick Backup** or **Media Backup** once. Vault imports the transfer, updates your archive and applies your saved sync settings. Each step shows a percentage when available. For encrypted backups, enter your iPhone backup password when prompted and press **Enter**. If the transfer has already finished, you can disconnect the phone.
 
-Choose **Remember password on this PC** to save the password for this iPhone in Windows Credential Manager after a successful encrypted import. Future USB backups for this phone can use it automatically. To start on connection, expand **Automatic Quick Backup on USB connection** and enable it once. Leave Vault running in the tray and keep your cloud client open. Unlock the phone if prompted. Automatic backups fetch messages. Use **Media Backup** for new attachments. After 24 hours without a successful phone import, Vault can remind you through the Windows tray.
+## Back up when you plug in
+
+On **Backup → Automatic backup on USB connection**, select **Messages + media** once. Earlier automatic Quick Backup users stay on **Messages only** until they switch. Vault can use the password already saved for this iPhone. **Remember password on this PC** alone saves a verified password in Windows Credential Manager and leaves automatic backup off.
+
+Leave Vault running in the tray and keep your cloud client open. Connect and unlock the phone when prompted. One backup imports messages and available attachments, then refreshes the readable chats and syncs your saved selection. Vault requests changes since the last completed Media Backup, including files skipped during Quick Backup. The first media transfer can be large. iOS can require a full transfer even when Vault requests changes. After 24 hours without a successful phone import, Vault can remind you through the Windows tray.
 
 If you quit with a saved transfer still waiting for import, choose **Backup → Existing backup → Import all without USB**. Enter the password above if needed. Your previous transfer stays on this PC.
 
@@ -26,9 +30,11 @@ If you quit with a saved transfer still waiting for import, choose **Backup → 
 
 The PC name and timestamps are visible to everyone with folder access. **Storage → Advanced** lets you set the PC name and time zone. Monthly files use UTC. Each live message CSV also includes `timestamp_local` with an offset, `system_event` and `source`. The default time zone is `America/New_York`.
 
+The final `ios_message_type` column holds the original numeric code when available. An empty message with no saved file can be labeled `unsupported message` or `attachment not saved`. Vault upgrades its original `CLAUDE.md` and `AGENTS.md` reading guides while preserving custom instructions.
+
 ## Older CSV exports
 
-Choose **Backup → Preview older CSV**. Vault reads New York dates and shows counts before adding any messages. Check the totals and destination, then confirm to append new rows. Ambiguous chat names and uncertain local times are skipped. [See supported columns and matching rules](BETA.md#older-csv-import).
+Choose **Backup → Preview older CSV**. Vault reads New York dates and shows counts before adding any messages. Attachment placeholders are paired one to one. Uncertain placeholders are skipped. Check the totals and destination, then confirm to append new rows. Ambiguous chat names and uncertain local times are skipped. [See supported columns and matching rules](BETA.md#older-csv-import).
 
 ## Start here
 

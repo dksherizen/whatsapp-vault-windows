@@ -100,3 +100,54 @@ def test_corrupt_csv_does_not_import_part_of_a_file(sample):
     with pytest.raises(ValueError):
         legacy_csv.review(db, str(path))
     assert not db.list_chats()
+
+
+def test_placeholders_pair_once_and_prioritize_captions(sample):
+    db, path = sample
+    stamp = datetime.fromisoformat("2026-07-04T16:30:00-04:00").timestamp()
+    for i, (kind, text, caption) in enumerate([
+        ("image", "", ""), ("image", "", ""), ("video", "Café", ""),
+        ("document", "", "Notes"), ("text", "", ""), ("text", "unrelated", ""),
+    ]):
+        db.insert_message(chat_jid="room", chat_title="Room", external_id=f"row-{i}", timestamp=stamp+i,
+                          body=text, media_caption=caption, message_type=kind)
+    before = [tuple(r) for r in db._conn.execute("SELECT * FROM messages ORDER BY id")]
+    def row(body, sender="Other", minute="30", title="Room"):
+        return (f"2026-07-04 16:{minute}", title, sender, body, "")
+
+    write(path, [
+        row("[photo]"), row(" [PHOTO] "), row("[no   text]"),
+        row("[media]"), row("[video] CAFE\u0301"), row("[document]\nNotes"),
+        row("[video] café"), row("[media] unknown"), row("[media]", "Me"),
+        row("[media]", minute="31"), row("[media]", title="Unknown"), row("new regular line"),
+    ])
+    preview = legacy_csv.review(db, str(path))
+    assert preview["matched_attachments"] == 5 and preview["uncertain_attachments"] == 6
+    assert preview["new"] == 1 and not preview["new_chats"] and not preview["duplicates"]
+    assert db.get_stats()["messages_count"] == 6
+    assert legacy_csv.review(db, str(path), confirmed_plan=preview["plan"]) == preview
+    assert [tuple(r) for r in db._conn.execute("SELECT * FROM messages ORDER BY id LIMIT 6")] == before
+    assert db.get_stats()["messages_count"] == 7 and legacy_csv.review(db, str(path))["new"] == 0
+
+
+def test_bare_placeholder_never_matches_unrelated_text_or_reuses_a_photo(sample):
+    db, path = sample
+    stamp = datetime.fromisoformat("2026-07-04T16:30:00-04:00").timestamp()
+    db.insert_message(chat_jid="room", chat_title="Room", timestamp=stamp, body="Text")
+    for n in (1, 2):
+        db.insert_message(chat_jid="room", chat_title="Room", timestamp=stamp+n,
+                          message_type="image", external_id=f"photo-{n}")
+    write(path, [("2026-07-04 16:30", "Room", "Other", "[photo]", "")] * 3)
+    report = legacy_csv.review(db, str(path))
+    assert report["matched_attachments"] == 2 and report["uncertain_attachments"] == 1
+    assert report["new"] == 0
+
+
+def test_ambiguous_placeholder_during_dst_fold_is_skipped(sample):
+    db, path = sample
+    for offset in ("-04:00", "-05:00"):
+        stamp = datetime.fromisoformat("2026-11-01T01:20:00" + offset).timestamp()
+        db.insert_message(chat_jid="room", chat_title="Room", timestamp=stamp, body="Clip", message_type="video")
+    write(path, [("2026-11-01 01:20", "Room", "Other", v, "") for v in ("[media]", "[video] Clip")])
+    result = legacy_csv.review(db, str(path))
+    assert result["uncertain_attachments"] == 2 and result["new"] == result["matched_attachments"] == 0

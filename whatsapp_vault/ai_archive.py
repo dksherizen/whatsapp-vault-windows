@@ -20,11 +20,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from . import ai_markdown as md
-from .archive_reuse import ArchiveReuse, month_bounds
+from .archive_reuse import ARCHIVE_FORMAT, ArchiveReuse, month_bounds
 from .db import VaultDB, format_media_ai_text
 from .media import valid_media_path
 from .reader import DEFAULT_ZONE, RECENT_DAYS, zone
-from .system_events import event_label
+from .system_events import event_label, readable_type
 
 BUNDLE_CSV_COLUMNS = [
     "timestamp_iso",
@@ -47,7 +47,7 @@ BUNDLE_CSV_COLUMNS = [
 ]
 
 # Keep portable-v1 ZIPs compatible with existing verifiers.
-MESSAGE_CSV_COLUMNS = BUNDLE_CSV_COLUMNS + ["timestamp_local", "system_event", "source"]
+MESSAGE_CSV_COLUMNS = BUNDLE_CSV_COLUMNS + ["timestamp_local", "system_event", "source", "ios_message_type"]
 
 CHATS_INDEX_COLUMNS = [
     "chat_id",
@@ -71,6 +71,7 @@ MONTHS_INDEX_COLUMNS = [
 
 _CSV_BUFFER_BYTES = 2 * 1024 * 1024
 _SENDER = MESSAGE_CSV_COLUMNS.index("sender")
+_TYPE = MESSAGE_CSV_COLUMNS.index("message_type")
 _AI_TEXT = MESSAGE_CSV_COLUMNS.index("media_ai_text")
 _MEDIA_PATH = MESSAGE_CSV_COLUMNS.index("media_rel_path")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -214,7 +215,9 @@ class _MessageFiles:
         row = message_csv_row(message, chat)
         if self.zone:
             local = (_EPOCH + timedelta(seconds=message["timestamp"])).astimezone(self.zone)
-            row.extend([local.isoformat(timespec="seconds"), event_label(message), message.get("source", "")])
+            row[_TYPE] = readable_type(message)
+            row.extend([local.isoformat(timespec="seconds"), event_label(message), message.get("source", ""),
+                        message.get("ios_message_type")])
         return row
 
     def recent_files(self, query, chats):
@@ -670,13 +673,16 @@ def _build_archive(
 
     # Preserve a user's own instructions on upgrade. Snapshots and ZIPs
     # always start empty and receive only Vault's static instructions.
-    guides = {"CLAUDE.md": md.CLAUDE_GUIDE}
+    guides = {"CLAUDE.md": (md.CLAUDE_GUIDE if indexed else md.LEGACY_CLAUDE_GUIDE, md.LEGACY_CLAUDE_GUIDE)}
     if indexed:
-        guides["AGENTS.md"] = md.AGENTS_GUIDE
-    for name, text in guides.items():
+        guides["AGENTS.md"] = (md.AGENTS_GUIDE, md.LEGACY_AGENTS_GUIDE)
+    for name, (text, old) in guides.items():
         guide = root / name
         _check_target(guide)
-        if not guide.exists() or _file_digest(guide) == hashlib.sha256(text.encode()).hexdigest():
+        # Compare actual bytes, never a previous manifest from the shared folder.
+        if not guide.exists() or _file_digest(guide) in {
+            hashlib.sha256(version.encode()).hexdigest() for version in (text, old, old.replace("\n", "\r\n"))
+        }:
             write_if_changed(name, text)
 
     # 4. Write index.json
@@ -798,7 +804,7 @@ def _build_archive(
 
     info = {}
     if recent_day is not None:
-        info = dict(pc_id=root.name, local_day=recent_day.isoformat(), time_zone=time_zone,
+        info = dict(pc_id=root.name, archive_format=ARCHIVE_FORMAT, local_day=recent_day.isoformat(), time_zone=time_zone,
                     index_sha256=new_hashes["index.json"], sync_scope=index_doc["sync_scope"],
                     total_chats=len(chat_stats), total_messages=messages_indexed,
                     newest_message_at=last_global_iso or None, recent=index_doc["recent"])

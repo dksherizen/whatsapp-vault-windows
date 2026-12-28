@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.3"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.4"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0</TextBlock>
   </DockPanel>
@@ -79,6 +79,18 @@
      <Button Name="UnlockLater" Visibility="Collapsed" HorizontalAlignment="Left" Content="Transfer now and unlock later"/>
      <CheckBox Name="Incremental" IsChecked="True" Content="Reuse the latest compatible backup when available"/>
      <WrapPanel><Button Name="Quick" Content="Quick Backup" Style="{StaticResource Primary}"/><Button Name="Full" Content="Media Backup"/><Button Name="Cancel" Content="Cancel transfer"/></WrapPanel>
+     <Border Background="#EFF7F5" CornerRadius="8" Padding="12,9" Margin="0,10,0,4">
+      <StackPanel>
+       <TextBlock Name="AutoLabel" FontWeight="SemiBold" TextWrapping="Wrap" Text="Automatic backup on USB connection"/>
+       <WrapPanel Margin="0,4,0,0">
+        <Button Name="AutoMedia" Content="Messages + media" Style="{StaticResource Primary}"/>
+        <Button Name="Remember" Content="Messages only"/>
+        <Button Name="Pause" Content="Pause"/>
+        <Button Name="Forget" Content="Forget password"/>
+       </WrapPanel>
+       <TextBlock Name="AutoHint" TextWrapping="Wrap" Foreground="#45635D"/>
+      </StackPanel>
+     </Border>
      <Border Name="ReadyPanel" Visibility="Collapsed" Background="#E3F5EE" Padding="12" CornerRadius="8" Margin="0,10">
       <StackPanel>
        <TextBlock Name="ReadyInfo" TextWrapping="Wrap" FontWeight="SemiBold"/>
@@ -98,13 +110,6 @@
      <TextBlock TextWrapping="Wrap" Foreground="#56746F">This session only. Save before starting another backup. Check for private details before sharing.</TextBlock>
      <TextBox Name="Logs" IsUndoEnabled="False" IsReadOnly="True" Height="152" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" Margin="0,12"/>
      <TextBlock Name="LastPhone" TextWrapping="Wrap" Margin="0,8,0,0"/>
-     <Expander Header="Automatic Quick Backup on USB connection" Name="AutoOptions" Margin="0,12">
-      <StackPanel Margin="10">
-       <TextBlock TextWrapping="Wrap">Enable once to import messages and update your paired folder whenever you connect this iPhone. Leave Vault running in the tray. Use Media Backup for new attachments. Vault reminds you after 24 hours without a phone import.</TextBlock>
-       <TextBlock Name="AutoLabel" TextWrapping="Wrap" Margin="0,10"/>
-       <WrapPanel><Button Name="Remember" Content="Save password and enable"/><Button Name="Pause" Content="Pause"/><Button Name="Forget" Content="Forget password"/></WrapPanel>
-      </StackPanel>
-     </Expander>
      <TextBlock Style="{StaticResource Heading}">Existing backup</TextBlock>
      <TextBlock TextWrapping="Wrap">Choose a folder, then preview or import. Choosing a folder does not import anything. For encrypted backups, enter the backup password above. Remember applies only to backups made by Vault for this iPhone.</TextBlock>
      <WrapPanel><Button Name="Local" Content="Choose backup folder"/><Button Name="Staged" Content="Find local Vault backups"/></WrapPanel>

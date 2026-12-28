@@ -61,7 +61,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.3')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.4')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 Wait-View {$win.FindName('Stage').Text.Contains('100%') -and $win.FindName('ReadyPanel').IsVisible}
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedItem.Tag.udid -eq 'SAMPLE'}
@@ -116,7 +116,14 @@ $win.FindName('Password').RaiseEvent($keyArgs)
 Wait-View {!$win.FindName('ReadyPanel').IsVisible -and $win.FindName('Stage').Text.Contains('Import complete')}
 Wait-View {$win.FindName('Password').Password.Length -eq 0 -and !$win.FindName('KeepPassword').IsChecked}
 Wait-View {$win.FindName('Logs').Text.StartsWith('Synthetic event 0') -and !$win.FindName('Logs').Text.Contains('test-only')}
-Wait-View {$win.FindName('ProgressLabel').Text.Contains('Password saved in Windows') -and $win.FindName('AutoLabel').Text.Contains('Backup off')}
+Wait-View {$win.FindName('ProgressLabel').Text.Contains('Password saved in Windows') -and $win.FindName('AutoLabel').Text.Contains('Off')}
+Wait-View {$win.FindName('AutoMedia').IsVisible -and $win.FindName('AutoMedia').IsEnabled -and $win.FindName('AutoMedia').Content -eq 'Messages + media'}
+Wait-View {$win.FindName('Remember').IsEnabled -and $win.FindName('Remember').Content -eq 'Messages only' -and !$win.FindName('Pause').IsVisible}
+# Exercise the post-confirmation request with a stub Windows credential and no USB access.
+$setting=$type.GetMethod('SaveAutomatic',$flags).Invoke($app,@('SAMPLE',$true,$null))
+Wait-View {$setting.IsCompleted -and $win.FindName('AutoLabel').Text.Contains('Messages + media') -and !$win.FindName('AutoMedia').IsEnabled}
+Invoke-VaultButton Pause
+Wait-View {$win.FindName('AutoLabel').Text.Contains('Off') -and $win.FindName('AutoMedia').IsEnabled}
 $phones=$win.FindName('Phones')
 foreach ($serial in 'SAMPLE','OTHERPHONE') {
     $phone=[Windows.Controls.ComboBoxItem]::new()

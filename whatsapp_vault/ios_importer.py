@@ -1079,7 +1079,7 @@ class _SelectedMedia:
 def _import_rows(
     db: VaultDB, cursor: sqlite3.Cursor, sessions: dict[int, dict[str, Any]], *, check_existing: bool,
     reuse_media: bool = False,
-) -> Iterator[tuple[sqlite3.Row, dict[str, Any], str | None, tuple[str, bool] | None, str | None]]:
+) -> Iterator[tuple[sqlite3.Row, dict[str, Any], str | None, tuple[str, bool, bool] | None, str | None]]:
     """Keep chronological order and bound prefetch by both row count and text length."""
     batch = []
     chars = 0
@@ -1334,7 +1334,8 @@ def import_chatstorage_sqlite(
             with db.bulk_write():
               for row, sess, ext_id, existing, cached_sha in _import_rows(
                   db, cursor, sessions, check_existing=check_existing,
-                  reuse_media=media_bytes_resolver is not None and _selected_media is None and not _whatsapp_text_only,
+                  reuse_media=(media_bytes_resolver is not None or media_resolver is not None)
+                              and _selected_media is None and not _whatsapp_text_only,
               ):
                 from_me = bool(row["ZISFROMME"])
 
@@ -1372,16 +1373,16 @@ def import_chatstorage_sqlite(
                 reply_ext_id = row["parent_stanza"]
                 reply_preview = row["parent_text"] or ""
                 # A newer reader can recover an event subtype missing in older vaults.
-                event = row["ZGROUPEVENTTYPE"] if row["ZMESSAGETYPE"] == 6 else None
+                raw_type = row["ZMESSAGETYPE"]
+                event = row["ZGROUPEVENTTYPE"] if raw_type == 6 else None
                 if existing is not None and event is None:
-                    old_name, has_reply = existing
-                    if (has_reply or not reply_preview) and not _needs_sender_name_repair(
+                    old_name, has_reply, has_type = existing
+                    if (has_type or type(raw_type) is not int) and (has_reply or not reply_preview) and not _needs_sender_name_repair(
                         old_name, sender_name, chat_title=sess["title"], is_group=sess["is_group"],
                     ):
                         processed(False)
                         continue
                 ts = apple_ts_to_unix(row["ZMESSAGEDATE"])
-                raw_type = row["ZMESSAGETYPE"]
                 msg_type = IOS_MESSAGE_TYPE_MAP.get(int(raw_type) if raw_type is not None else 0, "text")
                 body = (row["ZTEXT"] or "").strip()
                 media_sha: Optional[str] = None
@@ -1455,6 +1456,7 @@ def import_chatstorage_sqlite(
                     body=body,
                     message_type=msg_type,
                     ios_group_event=event if type(event) is int else None,
+                    ios_message_type=raw_type if type(raw_type) is int else None,
                     reply_to_external_id=reply_ext_id,
                     reply_preview=reply_preview,
                     media_sha256=media_sha,

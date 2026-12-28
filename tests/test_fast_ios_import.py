@@ -175,7 +175,8 @@ def test_exact_match_enriches_reactions_without_fingerprinting(archive, monkeypa
     assert json.loads(result[0]) == reactions and result[1] is None
 
 
-def test_repeat_encrypted_media_reuses_only_present_attachments(archive):
+@pytest.mark.parametrize("encrypted", [True, False])
+def test_repeat_media_reuses_only_present_attachments(archive, encrypted):
     source, vault = archive
     with _source(source) as db:
         db.executescript("""
@@ -183,13 +184,16 @@ def test_repeat_encrypted_media_reuses_only_present_attachments(archive):
             INSERT INTO ZWAMESSAGE VALUES(1,1,701000100,'Photo','id',NULL,NULL,NULL,1);
         """)
     calls = []
+    original = source.parent / "photo.jpg"
+    original.write_bytes(b"image")
 
     def resolve(path):
         calls.append(path)
-        return b"image"
+        return b"image" if encrypted else original
 
     def run():
-        return import_chatstorage_sqlite(vault, source, media_bytes_resolver=resolve)
+        arg = "media_bytes_resolver" if encrypted else "media_resolver"
+        return import_chatstorage_sqlite(vault, source, **{arg: resolve})
 
     assert run().media_added == 1
     assert run().media_deduped == 1 and len(calls) == 1

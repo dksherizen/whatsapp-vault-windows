@@ -323,7 +323,7 @@ def check_updates(page):
 
 def check_windows_usb(page):
     """Exercise save, opt-in, saved manual start and forget without touching the OS."""
-    config = dict(available=True, enabled=False, udid="", include_media=True)
+    config = dict(available=True, enabled=False, udid="", include_media=False)
 
     def configure(route):
         body = route.request.post_data_json
@@ -331,10 +331,11 @@ def check_windows_usb(page):
             assert body["password"] == "synthetic"
             config["udid"] = body["udid"]
         elif body["action"] == "forget":
-            config.update(udid="", enabled=False)
+            config.update(udid="", enabled=False, include_media=False)
         else:
             assert "password" not in body
             config["enabled"] = body["enabled"]
+            config["include_media"] = body["include_media"]
         route.fulfill(json=config)
 
     page.route("**/api/usb/automation", configure)
@@ -347,15 +348,23 @@ def check_windows_usb(page):
     page.click("#usb-save-password")
     expect(page.locator("#usb-password")).to_have_value("")
     expect(page.locator("#usb-on-connect")).to_be_enabled()
+    page.check("#usb-auto-media")
+    expect(page.locator("#usb-on-connect")).to_be_enabled()
+    assert config["include_media"] and not config["enabled"]
     page.check("#usb-on-connect")
     expect(page.locator("#usb-auto-scope")).to_contain_text("On for iPhone")
+    expect(page.locator("#usb-auto-scope")).to_contain_text("Messages + media")
     with page.expect_request("**/api/usb/start") as request:
         page.click("#usb-start-btn")
     payload = request.value.post_data_json
     assert payload["use_saved"] and payload["password"] is None and payload["udid"] == "PHONE-A"
+    assert not payload["include_media"]
+    page.uncheck("#usb-auto-media")
+    expect(page.locator("#usb-auto-scope")).to_contain_text("Messages only")
     page.click("#usb-forget-password")
     expect(page.locator("#usb-on-connect")).to_be_disabled()
     expect(page.locator("#usb-on-connect")).not_to_be_checked()
+    expect(page.locator("#usb-auto-media")).to_be_disabled()
     page.fill("#usb-udid", "")
     page.unroute("**/api/usb/status")
     page.unroute("**/api/usb/automation")

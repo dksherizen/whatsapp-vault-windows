@@ -16,8 +16,9 @@ Spreadsheet-safe CSVs may prefix formula-like text with an apostrophe. Check arc
 
 For a synced folder, read the small `status/PC-*.json` files first. Check the scope, phone import time,
 last successful sync, pending work and newest message. Choose one suitable PC. Never sum overlapping copies.
-Use its relative `archive_path`. For a recent question, fetch just the relevant local day(s) listed in
-`recent`. For older questions check `index.json` against `index_sha256` and pick the relevant per-chat or
+Use its relative `archive_path`. From a synced PC archive, the dedicated status lookup is `../../status/PC-*.json`.
+For the last 14 local days, fetch just the relevant `recent/YYYY-MM-DD.csv` files listed in `recent`.
+For older questions check `index.json` against `index_sha256` and pick the relevant per-chat or
 monthly CSV. Verify SHA-256 on downloaded bytes before decoding and count CSV data records without the
 header. If a file is missing or mismatched, report an incomplete upload. A sync time is not proof of a
 phone backup or of cloud delivery. The following catalog instructions apply to historical searches.
@@ -76,6 +77,7 @@ Local archive folder: `{archive_path}`
 | `sender` | Display name of the person who sent the message (`You` for outgoing) |
 | `direction` | `incoming` or `outgoing` |
 | `message_type` | `text`, `image`, `audio`, `video`, `document`, `sticker`, etc. |
+| `ios_message_type` | Original iOS type code if known. An unsupported message or unsaved attachment can have no readable content. |
 | `text` | Message text body or media caption (UTF-8, RFC-4180 CSV escaped; may span multiple lines) |
 | `reply_to_sender` | Sender of the quoted/replied-to message, if any |
 | `reply_to_snippet` | Short preview of the quoted message, if any |

@@ -483,6 +483,9 @@ def _read_bundle(path: Path, bundle_id: str) -> dict[str, Any]:
         code = msg.get("ios_group_event")
         if code is not None and (type(code) is not int or not -(2**63) <= code < 2**63):
             raise ValueError("Invalid iOS group event code")
+        raw_type = msg.get("ios_message_type")
+        if raw_type is not None and (type(raw_type) is not int or not -(2**63) <= raw_type < 2**63):
+            raise ValueError("Invalid iOS message type")
         if msg.get("media_sha256") and msg["media_sha256"] not in shas:
             raise ValueError("Missing attachment metadata")
         if msg.get("reactions"):
@@ -614,6 +617,7 @@ def pull_from_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progres
                     body=msg.get("body") or "",
                     message_type=msg.get("message_type") or "text",
                     ios_group_event=msg.get("ios_group_event"),
+                    ios_message_type=msg.get("ios_message_type"),
                     reply_to_external_id=msg.get("reply_to_external_id"),
                     reply_preview=msg.get("reply_preview") or "",
                     media_sha256=msha,

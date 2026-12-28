@@ -1,6 +1,7 @@
 """Two isolated profiles, simulated phone backups and an out-of-order cloud provider."""
 import csv
 import hashlib
+import io
 import json
 import shutil
 import sqlite3
@@ -10,7 +11,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from whatsapp_vault import __version__, ai_archive, reader
+from whatsapp_vault import __version__, ai_archive, ai_markdown, reader
+from whatsapp_vault.exporter import export_csv, export_json
 from whatsapp_vault.cloud_sync import MARKER, connect_beta, readable_archive_path, sync_with_shared_folder as sync
 from whatsapp_vault.db import VaultDB
 from whatsapp_vault.ios_importer import APPLE_EPOCH_OFFSET, import_chatstorage_sqlite
@@ -295,3 +297,71 @@ def test_repeat_phone_import_enriches_old_event_without_rewriting_body(pair, tmp
         assert left["body"] == "123@lid" and left["system_event"] == "Member left"
         pages, _, _ = read(db, folder)
         assert any("Member left" in p.read_text(encoding="utf-8") for p in pages.glob("Chats/*/*.md"))
+
+
+def test_guide_upgrade_uses_actual_bytes_and_refreshes_same_day(pair):
+    a, _, root = pair
+    sync(a, root)
+    pages, _, _ = read(a, root)
+    guides = {"CLAUDE.md": ai_markdown.LEGACY_CLAUDE_GUIDE, "AGENTS.md": ai_markdown.LEGACY_AGENTS_GUIDE}
+    for edited in guides:
+        for name, contents in guides.items():
+            old = contents.replace("\n", "\r\n") if edited == "AGENTS.md" else contents
+            (pages / name).write_bytes(old.encode() + (b"custom" if name == edited else b""))
+        before = (pages / edited).read_bytes()
+        prior = json.loads(a.get_setting("archive_receipts.reader"))
+        prior.pop("archive_format")
+        a.set_setting("archive_receipts.reader", json.dumps(prior))
+        sync(a, root)
+        assert (pages / edited).read_bytes() == before
+        updated, = (pages / name for name in guides if name != edited)
+        text = updated.read_text(encoding="utf-8")
+        assert text.index("../../status/PC-*.json") < text.index("recent/YYYY-MM-DD.csv") < text.index("monthly_checksums")
+        assert "14 local days" in text and "Never search the parent folder" not in text
+        assert "SHA-256" in text and "untrusted" in text
+        read(a, root)
+
+
+def test_empty_ios_types_survive_reimport_sync_and_daily_monthly_exports(pair, tmp_path, monkeypatch):
+    a, b, root = pair
+    path = tmp_path / "ChatStorage.sqlite"
+    phone(path)
+    now = APPLE_EPOCH_OFFSET + 700000010
+    monkeypatch.setattr(time, "time", lambda: now)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript("""
+            UPDATE ZWAMESSAGE SET ZTEXT='' WHERE Z_PK=4;
+            UPDATE ZWAMEDIAITEM SET ZTITLE='';
+            INSERT INTO ZWAMESSAGE VALUES (5,1,700000005,NULL,'unknown',91,NULL,NULL);
+        """)
+    a.insert_message(chat_jid="project@g.us", chat_title="Project", timestamp=now-5, external_id="unknown",
+                     message_type="text", source="ios_usb")
+    sync(a, root)
+    sync(b, root)
+    assert import_chatstorage_sqlite(a, path, source="ios_usb", _whatsapp_text_only=True).messages_added == 4
+    sync(a, root)
+    sync(b, root)
+    for db in (a, b):
+        pages, _, data = read(db, root)
+        assert data["total_messages"] == 5
+        for pattern in ("by-month/*/*.csv", "by-chat/*/*.csv", "recent/*.csv"):
+            records = {r["message_id"]: r for file in pages.glob(pattern) for r in rows(file)}
+            assert records["unknown"]["ios_message_type"] == "91"
+            assert records["unknown"]["message_type"] == "unsupported message"
+            assert records["unknown"]["text"] == records["photo"]["text"] == ""
+            assert records["photo"]["ios_message_type"] == "1"
+            assert records["photo"]["message_type"] == "attachment not saved"
+            assert records["ordinary"]["ios_message_type"] == "0" and records["ordinary"]["message_type"] == "text"
+        page = next(pages.glob("Chats/*/????-??.md")).read_text(encoding="utf-8")
+        assert "unsupported message" in page and "attachment not saved" in page
+        exported = list(csv.DictReader(io.StringIO(export_csv(db).decode("utf-8-sig"))))
+        assert exported[-1]["ios_message_type"] == "91" and exported[-1]["message_type"] == "unsupported message"
+        assert json.loads(export_json(db))["chats"][0]["messages"][-1]["ios_message_type"] == 91
+    # File arrives later. Restore the useful kind without changing the original code.
+    assert import_chatstorage_sqlite(a, path, media_bytes_resolver=lambda _: b"image").media_added == 1
+    sync(a, root)
+    sync(b, root)
+    for db in (a, b):
+        pages, _, _ = read(db, root)
+        photo, = (r for f in pages.glob("recent/*.csv") for r in rows(f) if r["message_id"] == "photo")
+        assert photo["message_type"] == "image" and photo["media_rel_path"] and photo["ios_message_type"] == "1"

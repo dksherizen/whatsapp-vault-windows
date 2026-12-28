@@ -15,7 +15,13 @@ from whatsapp_vault.server import VaultApp, VaultHTTPServer
 def main():
     with tempfile.TemporaryDirectory() as temp, patch(
         "whatsapp_vault.usb_automation.WindowsPassword.read", return_value=None
-    ), patch("whatsapp_vault.usb_automation.WindowsPassword.write") as save:
+    ) as read, patch("whatsapp_vault.usb_automation.WindowsPassword.write") as save, patch(
+        "whatsapp_vault.usb_automation.UsbAutomation._watch", return_value=None
+    ):
+        def store(record):
+            read.return_value = record
+
+        save.side_effect = store
         from whatsapp_vault.cloud_sync import connect_beta, inspect_destination, sync_with_shared_folder
         from whatsapp_vault.db import VaultDB
         # Windows runners can supply a short (8.3) alias for TEMP.
@@ -79,7 +85,10 @@ def main():
             print(ascii(result.stdout))
             result.check_returncode()
             start.assert_not_called()
-            save.assert_called_once_with(dict(udid="SAMPLE", enabled=False, password="test-only", include_media=False))
+            assert [call.args[0] for call in save.call_args_list] == [
+                dict(udid="SAMPLE", enabled=enabled, password="test-only", include_media=media)
+                for enabled, media in [(False, False), (True, True), (False, True)]
+            ]
             assert not app.usb_auto.enabled
             assert app.db.get_setting("last_backup_reminder")
             assert app.db.get_setting("archive_time_zone") == "America/Chicago"

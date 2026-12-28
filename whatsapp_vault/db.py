@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS messages (
     sync_pushed_at REAL,
     created_at REAL NOT NULL,
     ios_group_event INTEGER,
+    ios_message_type INTEGER,
     UNIQUE(chat_id, external_id),
     UNIQUE(chat_id, fingerprint)
 );
@@ -412,6 +413,10 @@ def _archive_tracking_sql() -> str:
              (old.source IS NOT new.source AND new.media_sha256 IS NULL) BEGIN
             {touch("new.chat_id", "new.timestamp")}
         END;
+        CREATE TRIGGER IF NOT EXISTS archive_ios_type AFTER UPDATE OF ios_message_type ON messages
+        WHEN old.ios_message_type IS NOT new.ios_message_type BEGIN
+            {touch("new.chat_id", "new.timestamp")}
+        END;
         CREATE TRIGGER IF NOT EXISTS archive_message_source AFTER UPDATE OF source ON messages
         WHEN old.source IS NOT new.source AND new.media_sha256 IS NOT NULL BEGIN
             {touch("new.chat_id", "new.timestamp")}
@@ -454,8 +459,10 @@ class VaultDB:
     def _init_schema(self) -> None:
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
-            if "ios_group_event" not in {r[1] for r in self._conn.execute("PRAGMA table_info(messages)")}:
-                self._conn.execute("ALTER TABLE messages ADD COLUMN ios_group_event INTEGER")
+            columns = {r[1] for r in self._conn.execute("PRAGMA table_info(messages)")}
+            for column in ("ios_group_event", "ios_message_type"):
+                if column not in columns:
+                    self._conn.execute(f"ALTER TABLE messages ADD COLUMN {column} INTEGER")
             self._conn.executescript(_archive_tracking_sql())
             # Replace the original unconditional update trigger in one transaction.
             # The indexed data is unchanged, so no rebuild or version flag is needed.
@@ -735,7 +742,7 @@ class VaultDB:
             )
             return {(chat, stanza): (sha, rel, size) for chat, stanza, sha, rel, size in rows}
 
-    def existing_text_stanzas(self, keys: list[tuple[int, str]]) -> dict[tuple[int, str], tuple[str, bool]]:
+    def existing_text_stanzas(self, keys: list[tuple[int, str]]) -> dict[tuple[int, str], tuple[str, bool, bool]]:
         """Fetch only fields that a repeated text message can enrich, by exact chat and stanza ID."""
         if not keys:
             return {}
@@ -744,11 +751,12 @@ class VaultDB:
         with self._lock:
             rows = self._conn.execute(
                 f"""WITH requested(chat_id, stanza) AS (VALUES {marks})
-                    SELECT r.chat_id, r.stanza, m.sender_name, m.reply_preview != ''
+                    SELECT r.chat_id, r.stanza, m.sender_name, m.reply_preview != '', m.ios_message_type IS NOT NULL
                     FROM requested r JOIN messages m ON m.chat_id=r.chat_id AND m.external_id=r.stanza""",
                 [value for key in keys for value in key],
             )
-            return {(chat_id, stanza): (str(sender or ""), bool(has_reply)) for chat_id, stanza, sender, has_reply in rows}
+            return {(chat_id, stanza): (str(sender or ""), bool(has_reply), bool(has_type))
+                    for chat_id, stanza, sender, has_reply, has_type in rows}
 
     def beta_coverage(self) -> dict[str, Any]:
         """Local observations only. A sync pass cannot establish provider delivery."""
@@ -810,6 +818,7 @@ class VaultDB:
         _prepared_chat_id: int | None = None,
         _incoming_bundle: str | None = None,
         ios_group_event: int | None = None,
+        ios_message_type: int | None = None,
         insert_only: bool = False,
     ) -> InsertResult:
         """Insert a message if not already present (by external_id or fingerprint)."""
@@ -826,7 +835,8 @@ class VaultDB:
             # Check external_id collision first
             if ext_id:
                 hit = self._conn.execute(
-                    "SELECT id, body, timestamp, from_me, media_caption, media_sha256, reply_preview, reactions_json, sender_name, ios_group_event FROM messages "
+                    "SELECT id, body, timestamp, from_me, media_caption, media_sha256, reply_preview, "
+                    "reactions_json, sender_name, ios_group_event, ios_message_type FROM messages "
                     "WHERE chat_id = ? AND external_id = ?",
                     (chat_id, ext_id),
                 ).fetchone()
@@ -851,6 +861,9 @@ class VaultDB:
                     if ios_group_event is not None and hit["ios_group_event"] is None:
                         updates.append("ios_group_event = ?")
                         params.append(ios_group_event)
+                    if ios_message_type is not None and hit["ios_message_type"] is None:
+                        updates.append("ios_message_type = ?")
+                        params.append(ios_message_type)
                     if not hit["media_sha256"] and media_sha256:
                         updates.append("media_sha256 = ?")
                         params.append(media_sha256)
@@ -894,7 +907,7 @@ class VaultDB:
                 media_caption=media_caption,
             )
             lookup = (
-                "SELECT id, external_id, media_sha256, sender_name, sender_jid, ios_group_event "
+                "SELECT id, external_id, media_sha256, sender_name, sender_jid, ios_group_event, ios_message_type "
                 "FROM messages WHERE chat_id = ? AND fingerprint = ?"
             )
             hit_fp = self._conn.execute(lookup, (chat_id, fp)).fetchone()
@@ -924,6 +937,9 @@ class VaultDB:
                 if ios_group_event is not None and hit_fp["ios_group_event"] is None:
                     updates.append("ios_group_event = ?")
                     params.append(ios_group_event)
+                if ios_message_type is not None and hit_fp["ios_message_type"] is None:
+                    updates.append("ios_message_type = ?")
+                    params.append(ios_message_type)
                 if not hit_fp["external_id"] and ext_id:
                     updates.append("external_id = ?")
                     params.append(ext_id)
@@ -957,8 +973,8 @@ class VaultDB:
                     chat_id, external_id, fingerprint, sender_jid, sender_name,
                     from_me, timestamp, body, message_type, reply_to_external_id,
                     reply_preview, media_sha256, media_caption, reactions_json,
-                    source, sync_pushed_at, created_at, ios_group_event
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source, sync_pushed_at, created_at, ios_group_event, ios_message_type
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     chat_id,
@@ -979,6 +995,7 @@ class VaultDB:
                     sync_pushed_at,
                     time.time(),
                     ios_group_event,
+                    ios_message_type,
                 ),
             )
             msg_id = int(cur.lastrowid)
@@ -1257,7 +1274,7 @@ class VaultDB:
             jids = {c["id"]: c["jid"] for c in chats}
             message_sql = """
                 SELECT m.id, m.chat_id, m.timestamp, m.external_id, m.sender_name, m.source,
-                       m.from_me, m.body, m.media_caption, m.message_type, m.ios_group_event,
+                       m.from_me, m.body, m.media_caption, m.message_type, m.ios_group_event, m.ios_message_type,
                        m.reply_preview, m.reactions_json, m.media_sha256,
                        parent.sender_name AS reply_sender, parent.from_me AS reply_from_me,
                        md.rel_path AS media_rel_path, md.mime_type AS media_mime_type, md.size_bytes AS media_size_bytes,
@@ -1632,11 +1649,12 @@ class VaultDB:
                     """UPDATE messages SET sync_pushed_at = ?
                        WHERE id = ? AND sync_pushed_at IS NULL
                          AND external_id IS ? AND media_sha256 IS ? AND sender_name = ?
-                         AND reply_preview IS ? AND reactions_json = ? AND ios_group_event IS ?""",
+                         AND reply_preview IS ? AND reactions_json = ? AND ios_group_event IS ?
+                         AND ios_message_type IS ?""",
                     (
                         (now, mid, msg["external_id"], msg["media_sha256"], msg["sender_name"],
                          msg["reply_preview"], json.dumps(msg["reactions"], ensure_ascii=False)
-                         if msg["reactions"] else "[]", msg.get("ios_group_event"))
+                         if msg["reactions"] else "[]", msg.get("ios_group_event"), msg.get("ios_message_type"))
                         for mid, msg in zip(pushed_message_ids or [], pushed_messages, strict=True)
                     ),
                 )
@@ -1957,6 +1975,7 @@ class VaultDB:
                     "reactions": reactions,
                     "source": r["source"],
                     **({"ios_group_event": r["ios_group_event"]} if r["ios_group_event"] is not None else {}),
+                    **({"ios_message_type": r["ios_message_type"]} if r["ios_message_type"] is not None else {}),
                 })
 
             media_out: list[dict[str, Any]] = []

@@ -365,7 +365,7 @@ def _check_ai(bundle, names, archive, db, enriched):
         _require(enriched and doc.get("sync_scope") == "all"
                  and type(doc["markdown_version"]) is int and doc["markdown_version"] == 1
                  and doc.get("media_location") == "../media", "Invalid Markdown version or media location.")
-        _MarkdownPage(md.CLAUDE_GUIDE).check(bundle, files, "CLAUDE.md")
+        _MarkdownPage(md.LEGACY_CLAUDE_GUIDE).check(bundle, files, "CLAUDE.md")
     else:
         _require("media_location" not in doc, "Unexpected Markdown media location in legacy archive.")
     first = last = ""

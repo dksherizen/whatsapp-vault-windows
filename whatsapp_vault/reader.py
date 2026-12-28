@@ -11,6 +11,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import __version__
+from .archive_reuse import ARCHIVE_FORMAT
 
 DEFAULT_ZONE = "America/New_York"
 RECENT_DAYS = 14
@@ -86,7 +87,8 @@ def summary(db, pages: Path, today, time_zone):
     from .ai_archive import _file_digest
     try:
         data = json.loads(db.get_setting("archive_receipts.reader") or "{}")
-        if (data.get("pc_id") == pages.name and data.get("local_day") == today.isoformat()
+        if (data.get("archive_format") == ARCHIVE_FORMAT and data.get("pc_id") == pages.name
+                and data.get("local_day") == today.isoformat()
                 and data.get("time_zone") == time_zone
                 and data["index_sha256"] == _file_digest(pages / "index.json")):
             return data

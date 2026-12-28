@@ -1080,6 +1080,10 @@ class _PickerNotice(RuntimeError):
     """Safe to surface to the user, unlike arbitrary USB provider exceptions."""
 
 
+class _AutomaticBackupNotice(RuntimeError):
+    """A fixed explanation for an automatic transfer stopped before any writes."""
+
+
 def pymobiledevice3_executable() -> Optional[str]:
     """Locate the pymobiledevice3 CLI executable if installed."""
     found = shutil.which("pymobiledevice3")
@@ -1421,6 +1425,9 @@ class USBJobState:
     last_activity: float = 0.0
     pick_chats: bool = False
     saved_usb: bool = False
+    automatic: bool = False
+    first_media: bool = False
+    media_notice: str = ""
     credential_notice: str = ""
     ready_path: str = ""
     protected_backup: bool = False
@@ -1519,6 +1526,8 @@ class USBJobState:
             "discarded_files": self.discarded_files,
             "udid": self.udid,
             "include_media": self.include_media,
+            "automatic": self.automatic,
+            "media_notice": self.media_notice,
             "incremental": self.incremental,
             "transfer_mode": self.transfer_mode,
             "mode_confirmed": self.mode_confirmed,
@@ -2066,10 +2075,13 @@ class USBSyncManager:
         backup_password: Optional[str] = None,
         pick_chats: bool = False,
         saved_usb: bool = False,
+        automatic: bool = False,
         remember_verified: Callable[[str, str], bool] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             self._check_idle()
+            if automatic and (not saved_usb or not incremental):
+                raise ValueError("Automatic backups require the saved iPhone and incremental mode.")
             if saved_usb and (pick_chats or not udid or not backup_password or
                               any(os.environ.get(k) for k in ("USBMUXD_SOCKET_ADDRESS", "PYMOBILEDEVICE3_USBMUX"))):
                 raise ValueError("Saved passwords require the selected iPhone over local USB.")
@@ -2078,6 +2090,16 @@ class USBSyncManager:
                     "pymobiledevice3 is not installed. Run `pip install pymobiledevice3` to enable direct iPhone USB backup."
                 )
 
+            first_media = False
+            media_notice = ""
+            if include_media and not pick_chats:
+                target_dir = _device_folder(self.staging_root, udid.strip() or "default")
+                if automatic:
+                    target_dir, first_media = self._automatic_media_target(target_dir, udid)
+                    if target_dir is None:
+                        include_media = False
+                        media_notice = ("Could not reuse this iPhone’s Media Backup. Messages only this time. "
+                                        "Run Media Backup once to resume automatic media.")
             if pick_chats or not include_media:
                 if pick_chats and ":" in os.environ.get("USBMUXD_SOCKET_ADDRESS", ""):
                     raise ValueError("Use a local USB connection to the iPhone.")
@@ -2087,8 +2109,6 @@ class USBSyncManager:
                     raise ValueError("The text backup directory must not redirect elsewhere.")
                 if udid.strip():
                     _device_folder(target_dir, udid.strip())
-            else:
-                target_dir = _device_folder(self.staging_root, udid.strip() or "default")
             target_dir.mkdir(parents=True, exist_ok=True)
             self._cancel_event.clear()
 
@@ -2101,9 +2121,20 @@ class USBSyncManager:
                 incremental=bool(incremental),
                 pick_chats=bool(pick_chats),
                 saved_usb=saved_usb,
+                automatic=automatic,
+                first_media=first_media,
+                media_notice=media_notice,
                 message="Starting the iPhone backup. Filtering files as they arrive over USB…",
                 started_at=time.time(),
             )
+            if automatic:
+                self._append_log_unlocked("Automatic USB backup · " + (
+                    "Messages + media" if include_media or media_notice else "Messages only"
+                ))
+                if media_notice:
+                    self._append_log_unlocked(media_notice)
+                if first_media:
+                    self._append_log_unlocked("First Media Backup on this PC. The initial transfer can be large.")
             self._append_log_unlocked(
                 f"Starting filtered iPhone backup (media={'on' if include_media else 'off'}, "
                 f"requested={'incremental' if incremental else 'full'})."
@@ -2194,7 +2225,24 @@ class USBSyncManager:
         watcher.start()
         return watcher
 
-    def _incremental_root(self, requested: Path, device: str, media: bool) -> Path:
+    def _automatic_media_target(self, requested: Path, device: str) -> tuple[Path | None, bool]:
+        """Only a new media history may start with a full transfer unattended."""
+        target = self._incremental_root(requested, device, True, verified_media=True)
+        if target is not None:
+            return target, False
+        # A missing manifest or interrupted transfer must not look like a first run.
+        # Quick and Pick Chats live elsewhere and never establish media coverage.
+        for name in (device, "default"):
+            parent = _device_folder(self.staging_root, name)
+            for path in (_checkpoint(parent, device), _device_folder(parent, device), parent / "Manifest.plist"):
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    continue
+                return None, False
+        return requested, True
+
+    def _incremental_root(self, requested: Path, device: str, media: bool, *, verified_media=False) -> Path | None:
         """Auto-connect and explicit selection historically used different parents."""
         # A Quick Backup must never advance the media index. Otherwise the phone
         # may skip attachments created while only messages were being collected.
@@ -2205,9 +2253,12 @@ class USBSyncManager:
             try:
                 parent = _device_folder(self.staging_root, name)
                 folder = _device_folder(parent, device)
-                if not folder.is_dir() or not has_prior_backup(parent, device, include_media=media):
-                    continue
                 mode = _transfer_state(parent, device)
+                if verified_media:
+                    if mode != "media" or not _selected_media_snapshot(folder, device):
+                        continue
+                elif not folder.is_dir() or not has_prior_backup(parent, device, include_media=media):
+                    continue
                 # Prefer a known compatible baseline over unlabelled legacy copies.
                 # MobileBackup2 touches Manifest.plist before permission is granted.
                 # A cancelled attempt must not make an older copy look newer.
@@ -2216,7 +2267,9 @@ class USBSyncManager:
                 candidates.append((mode != "legacy", stamp, parent))
             except (OSError, ValueError):
                 continue
-        return max(candidates, key=lambda row: row[:2])[2] if candidates else requested
+        if candidates:
+            return max(candidates, key=lambda row: row[:2])[2]
+        return None if verified_media else requested
 
     def _usb_timing(self, task: str, seconds: float) -> None:
         with self._lock:
@@ -2265,7 +2318,7 @@ class USBSyncManager:
             self._state.percent = percent
 
     def _begin_transfer(self, target: Path, device: str, media: bool, force_full: bool,
-                        *, guard_writes: bool = False) -> bool:
+                        *, guard_writes: bool = False, can_reuse=None) -> bool:
         folder = _device_folder(target, device)
         if self._state.pick_chats and folder.exists() and _read_backup_device_meta(folder)[0].casefold() != device.casefold():
             raise _PickerNotice("The existing chat selection backup belongs to a different iPhone.")
@@ -2274,6 +2327,19 @@ class USBSyncManager:
             or (self._state.pick_chats and _pick_payload(folder) is None)
             or not has_prior_backup(target, device, include_media=media)
         )
+        # Recheck after unlock, before marking any files incomplete. MobileBackup2
+        # silently forces a full transfer when required metadata disappears.
+        if self._state.automatic and (media or self._state.media_notice):
+            if self._state.first_media:
+                if folder.exists() or _transfer_state(target, device) != "legacy":
+                    raise _AutomaticBackupNotice("The backup changed. Reconnect the iPhone to try again.")
+            elif (full or not _nonempty(folder / "Status.plist") or not _nonempty(folder / "Manifest.db")
+                  or (media and _transfer_state(target, device) != "media")
+                  or (callable(can_reuse) and not can_reuse(folder))):
+                raise _AutomaticBackupNotice(
+                    "No usable backup index. Automatic backup stopped before a full transfer. "
+                    "Run Media Backup once to resume."
+                )
         with self._lock:
             if self._cancel_event.is_set():
                 raise asyncio.CancelledError()
@@ -2531,7 +2597,7 @@ class USBSyncManager:
                 raise _PickerNotice("Cannot identify the connected iPhone. Select its device ID first.")
             if udid and actual_udid.casefold() != udid.casefold():
                 raise _PickerNotice("The connected iPhone does not match the selected device.")
-            if not pick and not force_full and selected_file_ids is None:
+            if not pick and not force_full and selected_file_ids is None and not self._state.automatic:
                 target_dir = self._incremental_root(target_dir, actual_udid, include_media)
                 self._transfer_root = target_dir
             device_dir = _device_folder(target_dir, actual_udid)
@@ -2585,7 +2651,7 @@ class USBSyncManager:
                              and callable(can_reuse) and can_reuse(device_dir)
                              and _nonempty(device_dir / "Info.plist"))
                     full = self._begin_transfer(target_dir, actual_udid, include_media, force_full,
-                                                guard_writes=guard)
+                                                guard_writes=guard, can_reuse=can_reuse)
                     checkpoint_pending = guard and not full
                 previous = _pick_payload(device_dir) if pick and full else None
 
@@ -3085,7 +3151,7 @@ class USBSyncManager:
                 )
                 if pw_in_memory:
                     self._state.message = self._state.message.replace(pw_in_memory, "[redacted]")
-                if self._state.saved_usb:
+                if self._state.saved_usb and not isinstance(exc, _AutomaticBackupNotice):
                     self._state.message = (
                         "Backup saved. Check the saved password and retry the import from this PC."
                         if self._state.backup_saved else

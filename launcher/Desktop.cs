@@ -471,7 +471,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
     }
     string Password() {return Get<PasswordBox>("Password").Password;}
     string logSession="", readyPath="", readyPhone="", lastScan="", pendingStart="";
-    bool readyEncrypted, credentialsAvailable, automaticEnabled;
+    bool readyEncrypted, credentialsAvailable, automaticEnabled, automaticMedia;
+    static string AutoMode(bool media){return media?"Messages + media":"Messages only";}
     bool SavedFor(string id){
         return !String.IsNullOrEmpty(id) && String.Equals(id,savedPhone,StringComparison.OrdinalIgnoreCase);
     }
@@ -485,7 +486,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Say("PasswordHint",readyEncrypted?"Enter your encrypted backup password and press Enter to finish importing.":
             pendingStart!=""?"Enter the iPhone backup password and press Enter to start "+(pendingStart=="Full"?"Media Backup.":"Quick Backup."):
             saved?"Saved in Windows for this iPhone. Leave blank to use the saved password. "+
-                (automaticEnabled?"Automatic Quick Backup is on.":"To back up when you plug in, enable Automatic Quick Backup below."):
+                (automaticEnabled?"Automatic backup is on · "+AutoMode(automaticMedia):"Choose an automatic backup mode below to start on connection."):
             "Vault imports automatically after transfer. Remembering a password does not enable automatic backups.");
     }
     void FocusPassword(){
@@ -561,7 +562,12 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         B("Quick").IsEnabled=B("Full").IsEnabled=B("Pick").IsEnabled=idle;
         B("ReadyImport").IsEnabled=idle && readyPath!="";
         B("UnlockLater").IsEnabled=idle;
-        B("Remember").IsEnabled=idle && !readyEncrypted && !pendingClicks.Contains("Remember");
+        bool changingAuto=pendingClicks.Overlaps(new[]{"AutoMedia","Remember","Pause","Forget"});
+        bool canEnable=idle && credentialsAvailable && !readyEncrypted && !changingAuto;
+        B("AutoMedia").IsEnabled=canEnable && !(automaticEnabled && automaticMedia);
+        B("Remember").IsEnabled=canEnable && !(automaticEnabled && !automaticMedia);
+        B("Pause").IsEnabled=automaticEnabled && !changingAuto;
+        B("Forget").IsEnabled=credentialsAvailable && !changingAuto;
         Get<ComboBox>("Sources").IsEnabled=idle && Get<ComboBox>("Sources").Items.Count>0;
     }
 
@@ -638,6 +644,31 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         }
         await Run(UsbStatus);
     }
+    async Task EnableAutomatic(bool media){
+        var phones=Get<ComboBox>("Phones");
+        bool useSaved=phones.SelectedItem==null && phones.Items.Count<2 && !String.IsNullOrEmpty(savedPhone) && Password()=="";
+        string phone=useSaved?savedPhone:Device();
+        if(!String.IsNullOrEmpty(savedPhone) && !SavedFor(phone))
+            throw new Exception("Choose the iPhone saved in Windows or forget its password before switching phones.");
+        bool reuse=SavedFor(phone) && Password()=="";
+        if(!reuse && Password()==""){
+            FocusPassword();
+            throw new Exception("Enter the iPhone backup password above, then choose the automatic backup mode.");
+        }
+        if(scope!=null)CheckScope();
+        string prompt="Enable "+AutoMode(media)+" on USB connection for iPhone …"+phone.Substring(Math.Max(0,phone.Length-6))+"?\n\n"+
+            (reuse?"Vault will use the password saved in Windows. ":"Vault will save your backup password in Windows Credential Manager. ")+
+            "A backup can start now if the phone is connected. Vault imports all chats and syncs your saved selection."+
+            (media?"\n\nThis includes available attachments. Vault requests changes since the last Media Backup. The first transfer can be large, and iOS can require a full transfer.":"");
+        if(!Confirm(prompt))return;
+        await SaveAutomatic(phone,media,reuse?null:Password());
+    }
+    async Task SaveAutomatic(string phone,bool media,string password){
+        await Api("usb/automation",new {action=password==null?"update":"save",udid=phone,password=password,enabled=true,include_media=media});
+        Get<PasswordBox>("Password").Clear();
+        Flag("KeepPassword").IsChecked=false;
+        await UsbStatus();
+    }
     void BindBackup() {
         Click("Previous",async()=>{
             if(!Confirm("Copy all saved chats, messages and available original files from the previous Windows Vault on this PC?\n\nThis works only in an empty local 2.0 vault. The old vault and backups stay in place. No cloud upload or phone connection will start."))return;
@@ -679,15 +710,9 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Click("Quick",()=>Start(false));
         Click("Full",()=>Start(true));
         Click("Cancel",async()=>{if(Confirm("Cancel this transfer?"))await Api("usb/cancel",new {});});
-        Click("Remember",async()=>{
-            var phone=Device();
-            bool reuse=SavedFor(phone) && Password()=="";
-            if(!Confirm("Save this iPhone in Windows Credential Manager and run Quick Backup for all chats whenever it connects, including now? Your saved sync settings apply."))return;
-            await Api("usb/automation",new {action=reuse?"update":"save",udid=phone,password=Password(),enabled=true,include_media=false});
-            Get<PasswordBox>("Password").Clear();
-            await UsbStatus();
-        });
-        Click("Pause",async()=>{await Api("usb/automation",new {action="update",udid=savedPhone,enabled=false,include_media=false});await UsbStatus();});
+        Click("AutoMedia",()=>EnableAutomatic(true));
+        Click("Remember",()=>EnableAutomatic(false));
+        Click("Pause",async()=>{await Api("usb/automation",new {action="update",udid=savedPhone,enabled=false,include_media=automaticMedia});await UsbStatus();});
         Click("Forget",async()=>{if(Confirm("Stop automatic backups and forget the saved iPhone password?"))await Api("usb/automation",new {action="forget"});await UsbStatus();});
         Click("ViewImported",()=>{tabs.SelectedIndex=0;return Task.FromResult(0);});
         Click("CopyLog",()=>{
@@ -750,8 +775,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Say("CsvInfo","Checking the CSV against your vault…");
         try{
             var report=await Api("import/legacy-csv",new {path=path,dry_run=true});
-            string summary=String.Format("{0:N0} rows · {1:N0} new messages · {2:N0} new chats · {3:N0} already saved · {4:N0} repeated rows · {5:N0} invalid · {6:N0} ambiguous chats · {7:N0} ambiguous times",
-                report["rows"],report["new"],report["new_chats"],report["matched"],report["duplicates"],report["invalid"],report["ambiguous_chats"],report["ambiguous_times"]);
+            string summary=String.Format("{0:N0} rows · {1:N0} new messages · {2:N0} new chats · {3:N0} matched text · {4:N0} matched attachments · {5:N0} uncertain attachments skipped · {6:N0} repeated rows · {7:N0} invalid · {8:N0} ambiguous chats · {9:N0} ambiguous times",
+                report["rows"],report["new"],report["new_chats"],report["matched"],report["matched_attachments"],report["uncertain_attachments"],report["duplicates"],report["invalid"],report["ambiguous_chats"],report["ambiguous_times"]);
             Say("CsvInfo",summary+" · Nothing imported.");
             if(Convert.ToInt32(report["new"])==0)return;
             var filter=(Row)report["sync_filter"];
@@ -896,11 +921,15 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         savedPhone=S(auto,"udid");
         credentialsAvailable=On(auto,"available");
         automaticEnabled=On(auto,"enabled");
-        Get<Expander>("AutoOptions").Header="Automatic Quick Backup on USB connection   ·   "+(automaticEnabled?"On":"Off");
-        var selected=Get<ComboBox>("Phones").SelectedItem as ComboBoxItem;
-        B("Remember").Content=selected!=null && SavedFor((string)selected.Tag) && Password()==""?
-            "Enable on connection":"Save password and enable";
-        Say("AutoLabel",(On(auto,"enabled")?"Automatic Quick Backup on":"Automatic Quick Backup off")+"   "+S(auto,"notice"));
+        automaticMedia=On(auto,"include_media");
+        string phoneLabel=savedPhone==""?"":"   ·   iPhone …"+savedPhone.Substring(Math.Max(0,savedPhone.Length-6));
+        Say("AutoLabel","Automatic backup on USB connection   ·   "+(automaticEnabled?AutoMode(automaticMedia):"Off")+phoneLabel);
+        B("Pause").Visibility=automaticEnabled?Visibility.Visible:Visibility.Collapsed;
+        B("Forget").Visibility=savedPhone!="" || S(auto,"notice")!=""?Visibility.Visible:Visibility.Collapsed;
+        Say("AutoHint",S(auto,"notice")!=""?S(auto,"notice"):!credentialsAvailable?"Windows Credential Manager is unavailable.":
+            !automaticEnabled?"Choose a mode once. Leave Vault running in the tray and unlock your iPhone when prompted.":
+            automaticMedia?"Vault requests changes from the last Media Backup, then imports and updates your paired folder.":
+            "Choose Messages + media to include new attachments when you connect.");
         var state=S(data,"status");
         bool active=state=="running" || state=="importing";
         bool wasBusy=usbBusy;
@@ -929,6 +958,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(phase=="completed" && Value(data,"last_report")!=null)stage="Import complete";
         if(phase=="awaiting_password")stage="USB transfer complete · Import pending";
         if(phase=="error" && On(data,"backup_saved"))stage="Backup saved · Import stopped";
+        if(On(data,"automatic"))stage="Automatic · "+AutoMode(On(data,"include_media"))+"   ·   "+stage;
         if(percent>0 && phase!="error")stage+="   ·   "+percent.ToString("0.#")+"%";
         else if(active)stage+="   ·   No percentage available yet";
         Say("Stage",stage);
@@ -948,6 +978,9 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(original!="" && S(data,"message").StartsWith(original))details+=S(data,"message").Substring(original.Length);
             if(!On(data,"include_media"))details+="\nMessages only. Existing media was kept.";
         }
+        if(S(data,"media_notice")!="" && phase!="error")details+="\n"+S(data,"media_notice");
+        if(On(data,"automatic") && S(data,"transfer_mode")=="full" && S(data,"full_reason")!="")
+            details+="\n"+S(data,"full_reason")+".";
         if(S(data,"credential_notice")!="")details+="\n"+S(data,"credential_notice");
         Say("ProgressLabel",details+counts);
         UpdateLog(data);

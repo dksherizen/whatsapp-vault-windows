@@ -82,7 +82,7 @@ class UsbAutomation:
         self.thread = None
         self.device = self.notice = ""
         self._revision = 0
-        self.enabled = self.connected = False
+        self.enabled = self.connected = self.include_media = False
         self.absent = 0
         if self.available:
             try:
@@ -97,6 +97,7 @@ class UsbAutomation:
         was_enabled = self.enabled
         self.device = record["udid"] if record else ""
         self.enabled = bool(record and record["enabled"])
+        self.include_media = bool(record and record["include_media"])
         self.connected = self.connected and was_enabled and self.enabled
         self.absent = 0
         self.notice = ""
@@ -107,7 +108,7 @@ class UsbAutomation:
     def status(self):
         with self.lock:
             return dict(available=self.available, udid=self.device, enabled=self.enabled,
-                        include_media=False, notice=self.notice)
+                        include_media=self.include_media, notice=self.notice)
 
     def _read(self, device):
         try:
@@ -135,7 +136,7 @@ class UsbAutomation:
                 # Forget, pause or replacement during a long job must win.
                 if revision != self._revision or device.casefold() != verified_device.casefold():
                     return False
-                record = dict(udid=device, password=password, enabled=self.enabled, include_media=False)
+                record = dict(udid=device, password=password, enabled=self.enabled, include_media=self.include_media)
                 self.store.write(record)
                 self._apply(record)
                 return True
@@ -178,7 +179,7 @@ class UsbAutomation:
                 password = self._read(device)["password"]
             elif self.device and self.device != device:
                 raise ValueError("Forget the saved iPhone before saving a different one.")
-            record = dict(udid=device, password=password, enabled=body["enabled"], include_media=False)
+            record = dict(udid=device, password=password, enabled=body["enabled"], include_media=body["include_media"])
             try:
                 self.store.write(record)
             except Exception:
@@ -189,10 +190,12 @@ class UsbAutomation:
     def start_saved(self, device, *, include_media, incremental, automatic=False):
         with self.lock:
             record = self._read(device)
-            if automatic and not record["enabled"]:
-                raise ValueError("Automatic backups are off.")
+            if automatic:
+                if not self.enabled or not record["enabled"] or record["include_media"] != self.include_media:
+                    raise ValueError("Automatic backup settings changed.")
+                include_media, incremental = record["include_media"], True
             job = self.manager.start_backup(udid=device, include_media=include_media, incremental=incremental,
-                                            backup_password=record["password"], saved_usb=True)
+                                            backup_password=record["password"], saved_usb=True, automatic=automatic)
             self.connected = True
             self.absent = 0
             return job
@@ -227,12 +230,15 @@ class UsbAutomation:
             if current["phase"] == "awaiting_password" and current["ready_path"]:
                 self.notice = "Enter the backup password to finish the saved import."
                 return
+            if current["status"] == "error" and current["backup_saved"] and current["ready_path"]:
+                self.notice = "Retry the saved import before starting another backup."
+                return
             if current["status"] in ("running", "importing"):
                 if current["udid"].casefold() == self.device.casefold():
                     self.connected = True
                 return
             try:
-                self.start_saved(self.device, include_media=False, incremental=True, automatic=True)
+                self.start_saved(self.device, include_media=self.include_media, incremental=True, automatic=True)
                 self.notice = ""
             except ValueError:
                 self.enabled = False

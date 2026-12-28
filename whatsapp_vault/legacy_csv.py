@@ -4,9 +4,10 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 import time
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -15,6 +16,8 @@ from .db import compute_fingerprint
 from .reader import DEFAULT_ZONE, zone
 
 SOURCE = "legacy_csv"
+_PLACEHOLDER = re.compile(r"^\[(?:media|photo|video|document|no text)\]\s*")
+_ATTACHMENTS = {"image", "photo", "video", "audio", "voice", "document", "sticker", "attachment"}
 
 
 def normalize(value):
@@ -73,6 +76,21 @@ def _key(jid, minute, outgoing, text):
                                      ensure_ascii=False).encode()).digest()
 
 
+def _pair(candidates, keys, used):
+    """Consume one row at most, without guessing between two daylight-saving minutes."""
+    choices = []
+    for key in keys:
+        bucket = candidates.get(key)
+        while bucket and bucket[-1] in used:
+            bucket.pop()
+        if bucket:
+            choices.append(bucket)
+    if len(choices) != 1:
+        return False
+    used.add(choices[0].pop())
+    return True
+
+
 def review(db, filename, *, confirmed_plan=None):
     """Recompute the entire plan under the writer lock before accepting a confirmation."""
     if not isinstance(filename, str) or not filename or "\x00" in filename:
@@ -81,13 +99,15 @@ def review(db, filename, *, confirmed_plan=None):
     if not path.is_absolute() or path.suffix.lower() != ".csv" or not path.is_file():
         raise ValueError("Select an existing CSV file.")
     started = time.time()
-    result = dict(rows=0, new=0, matched=0, duplicates=0, invalid=0,
+    result = dict(rows=0, new=0, matched=0, matched_attachments=0, uncertain_attachments=0, duplicates=0, invalid=0,
                   ambiguous_chats=0, ambiguous_times=0, new_chats=0, source=SOURCE)
     with db.atomic_import():
         lookup = defaultdict(list)
         for cid, jid, title in db._conn.execute("SELECT id,jid,title FROM chats"):
             lookup[normalize(title)].append((cid, jid))
-        seen, existing, fingerprints = set(), set(), set()
+        seen, fingerprints, paired = set(), set(), set()
+        existing, attachments = defaultdict(list), defaultdict(list)
+        bare = Counter()
         created, changed = {}, set()
         review = hashlib.sha256(str(path.resolve()).encode())
         review.update(json.dumps([db.get_setting("sync_folder"), db.get_setting("sync_v2_id"),
@@ -113,21 +133,40 @@ def review(db, filename, *, confirmed_plan=None):
                 cid, jid = lookup[name][0]
                 if cid not in indexed:
                     indexed.add(cid)
-                    for stamp, mine, text, caption, fp in db._conn.execute(
-                        "SELECT timestamp,from_me,body,media_caption,fingerprint FROM messages WHERE chat_id=?", (cid,)
+                    for mid, stamp, mine, text, caption, fp, kind, sha in db._conn.execute(
+                        "SELECT id,timestamp,from_me,body,media_caption,fingerprint,message_type,media_sha256 "
+                        "FROM messages WHERE chat_id=?", (cid,)
                     ):
                         minute = int(stamp // 60)
-                        existing.add(_key(jid, minute, mine, text or caption or ""))
+                        value = normalize(text or caption or "")
+                        stripped = _PLACEHOLDER.sub("", value, count=1)
+                        if sha or kind in _ATTACHMENTS or not value or caption or value != stripped:
+                            attachments[_key(jid, minute, mine, "")].append(mid)
+                        if stripped:
+                            existing[_key(jid, minute, mine, stripped)].append(mid)
                         if caption and text and caption != text:
-                            existing.add(_key(jid, minute, mine, text + "\n" + caption))
+                            existing[_key(jid, minute, mine, caption)].append(mid)
+                            existing[_key(jid, minute, mine, text + "\n" + caption)].append(mid)
                         if int(round(stamp)) // 60 != minute:
                             fingerprints.add(fp)
             else:
                 jid = "legacy-" + hashlib.sha256(name.encode()).hexdigest() + "@local.export"
                 cid = created.get(jid)
             outgoing = normalize(sender) == "me"
-            keys = [_key(jid, minute, outgoing, body) for minute in times]
+            value = normalize(body)
+            stripped = _PLACEHOLDER.sub("", value, count=1)
+            keys = tuple(_key(jid, minute, outgoing, stripped) for minute in times)
             review.update(keys[0])
+            if stripped != value:
+                # Resolve exact captions before generic placeholders, regardless
+                # of CSV order. An unmatched marker is never a new text message.
+                if not stripped:
+                    bare[keys] += 1
+                elif _pair(existing, keys, paired):
+                    result["matched_attachments"] += 1
+                else:
+                    result["uncertain_attachments"] += 1
+                continue
             if any(k in existing for k in keys):
                 result["matched"] += 1
                 continue
@@ -159,6 +198,12 @@ def review(db, filename, *, confirmed_plan=None):
                 if not inserted.inserted:
                     raise ValueError("A CSV row conflicted with an existing message. No rows were imported.")
                 changed.add(cid)
+        for keys, count in bare.items():
+            for _ in range(count):
+                if _pair(attachments, keys, paired):
+                    result["matched_attachments"] += 1
+                else:
+                    result["uncertain_attachments"] += 1
         review.update(json.dumps(result, sort_keys=True).encode())
         result["plan"] = review.hexdigest()
         if confirmed_plan is not None:

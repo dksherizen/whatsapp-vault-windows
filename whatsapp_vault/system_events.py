@@ -2,6 +2,18 @@
 import re
 
 
+def readable_type(message):
+    """Describe an empty row without inventing message text or a missing file."""
+    kind = message.get("message_type") or "text"
+    if message.get("media_sha256") or (message.get("body") or "").strip() or (message.get("media_caption") or "").strip():
+        return kind
+    if kind in {"image", "photo", "video", "audio", "voice", "document", "sticker", "attachment"}:
+        return "attachment not saved"
+    if kind == "text":
+        return "unsupported message"
+    return kind
+
+
 def event_label(message):
     if message.get("message_type") != "system":
         return ""
