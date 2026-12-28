@@ -1,14 +1,32 @@
-# WhatsApp Vault 2.0 for Windows
+# WhatsApp Vault for Windows · 2.0 Preview 3
 
-**Beta branch for testing with disposable data.** This branch does not change the installed Windows app or publish an update. The beta will start with an empty local profile. Keep v1.12 and independent backups while evaluating.
+Search iPhone WhatsApp history on Windows, save original attachments, and keep two local vaults in sync through a shared cloud folder. This beta uses a separate profile from the stable app.
 
-## Preview 2
+**[Download Preview 3 for Windows](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.3/Vault-2.0-beta-portable.zip)** · [Release notes and checksums](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/beta-2.0.0-preview.3) · [Test report](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.3/Beta-report.html) · [Stable version](https://github.com/dksherizen/whatsapp-vault-windows/tree/main)
 
-[Download the portable ZIP with Python included](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.2/Vault-2.0-beta-portable.zip). Extract everything to a fresh folder and open WhatsAppVaultBeta.exe. Quit any previous beta from its tray icon first. Both previews use the same local beta profile.
+## Start here
 
-**Backup → Import from previous Vault** copies an older local Windows Vault into an empty beta. To receive an existing beta sync folder on another PC, use **Storage → Set up cloud sync → Sync now** instead. See [the migration guide](BETA.md).
+1. Quit any previous beta from its tray menu. If already paired, review the saved outgoing chat selection before upgrading. Sync starts automatically.
+2. Extract the entire ZIP to a fresh local folder. Run **WhatsAppVaultBeta.exe**. Python is included. Existing beta users keep their profile.
+3. On the original PC, choose **Backup → Import from previous Vault** to copy saved chats and verified originals into an empty, unpaired beta. For a fresh iPhone import, use **Quick Backup** for messages and **Media Backup** for attachments.
 
-## Start on a second PC
+## Connect a second PC
+
+| On the first PC | On the second PC |
+| --- | --- |
+| Review **Storage → Privacy**. Choose **Set up cloud sync** and select a new, empty folder in Google Drive for desktop, OneDrive or Dropbox. | Wait for the cloud client to deliver `Vault2-beta.id`. Choose **Storage → Set up cloud sync** and select that same folder. No new phone backup is needed. |
+
+Both PCs send and receive changes on connection, at launch, after imports and every five minutes while running. Closing the window leaves Vault in the system tray. Quitting stops scheduled checks. **Sync now** runs an immediate pass. **Folder checked** confirms a local check. Your cloud provider may still be transferring files.
+
+Keep the shared folder private. The outgoing selection limits what you send. Anyone with folder access can read the incoming history. Deletions are not mirrored. Use a dedicated folder separate from backups, live databases and text exports.
+
+## Test coverage and limits
+
+Four simulated vaults converged on 200,000 messages and 2,000 originals. The Windows test also received a new chat with the window hidden. Two physical PCs with independent cloud clients still need testing. Start with disposable data and keep independent backups.
+
+[Migration and storage guide](BETA.md) · [Desktop code](launcher/) · [Sync engine](whatsapp_vault/cloud_sync.py) · [Tests](tests/)
+
+## Run from source
 
 In a new directory, use PowerShell to get this branch.
 
@@ -19,12 +37,6 @@ Set-Location Vault2
 ```
 
 The script builds the native executable with the Windows .NET Framework compiler and starts it. It requires Python 3.12 with python.exe on PATH. For optional USB functionality install the packages in requirements.txt in an isolated Python environment first. To make a standalone distribution instead, use build-bundle.ps1 in a clean working directory. That script downloads Python and dependencies.
-
-## Test storage
-
-Local only is the default. The beta uses its own local profile under `%LOCALAPPDATA%\WhatsAppVault-Beta2`. Use **Storage → Privacy** to choose what leaves the PC. Choose a fresh folder inside a desktop cloud client for a trial. Pair the second machine only after **Vault2-beta.id** arrives. All incoming records can be received and the shared files are readable by anyone with folder access. Disconnecting does not remove earlier copies. Do not use a v1 vault or existing backup directory for a beta sync trial.
-
-The native application supports message-first backups, separate attachment handling, scoped index generation, two export modes, conflict review and a maximized window. See [BETA.md](BETA.md) for details. A single-PC simulation cannot certify multiple independent cloud clients. Cross-device reliability is still being tested.
 
 ## Developer checks
 
