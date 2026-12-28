@@ -163,3 +163,23 @@ test("live archive refresh and full rebuild are distinct, described actions with
     assert.match(html, new RegExp('id="' + output + '" data-archive-result role="status" aria-atomic="true"'));
   }
 });
+
+test("opening updates refreshes even a verified download", async () => {
+  const calls = [], nodes = {};
+  const get = id => nodes[id] ??= {
+    classList: { toggle() {} }, showModal() {},
+    addEventListener(event, handler) { this[event] = handler; }
+  };
+  const api = async (_, options) => {
+    const {action} = JSON.parse(options.body);
+    calls.push(action);
+    return {phase: "ready", latest: action === "daily" ? "1.11.2" : "1.11.4"};
+  };
+  const bind = js.slice(js.indexOf("function bindUpdates()"), js.indexOf("function bindEvents()"));
+  new Function("$", "api", "fmtBytes", "setInterval", bind + "bindUpdates();")(get, api, String, () => {});
+  get("update-open").click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(get("update-open").textContent, "Update to v1.11.4");
+  await get("update-refresh").click();
+  assert.deepEqual(calls, ["daily", "check", "check"]);
+});

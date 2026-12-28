@@ -147,8 +147,8 @@ class Updates:
             if self.phase in ("downloading", "checking", "installing"):
                 return self.status()
             if action in ("check", "daily"):
-                self.cleanup()
-                self.phase, self.release, self.received = "checking", None, 0
+                # Keep a verified installer usable while refreshing the feed.
+                self.phase = "checking"
                 self.checked = time.time()
             elif action == "download" and self.phase == "available" and self.pid:
                 if body.get("version") != self.release["version"]:
@@ -165,8 +165,12 @@ class Updates:
             if self.phase == "checking":
                 release = _latest()
                 with self.lock:
-                    self.release = release
-                    self.phase = "available" if release else "current"
+                    if self.file and self.release == release and self.file.is_file():
+                        self.phase = "ready"
+                    else:
+                        self.cleanup()
+                        self.release, self.received = release, 0
+                        self.phase = "available" if release else "current"
             else:
                 file = download(self.release, self._progress)
                 with self.lock:
@@ -180,7 +184,8 @@ class Updates:
         except Exception:
             error = "Couldn’t retrieve the update. Check your connection and free disk space, then retry."
         with self.lock:
-            self.phase, self.error = "error", error
+            self.phase = "ready" if self.file else "error"
+            self.error = error
 
     def _progress(self, count):
         with self.lock:

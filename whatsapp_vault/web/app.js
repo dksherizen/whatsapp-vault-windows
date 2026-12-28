@@ -3276,7 +3276,8 @@
 
   function bindUpdates() {
     const dialog = $("update-dialog"), open = $("update-open"), action = $("update-action");
-    let info = {}, timer, busy = false;
+    const refresh = $("update-refresh");
+    let info = {}, timer, busy = false, pendingCheck = false;
     function render() {
       const phase = info.phase, version = info.latest ? "v" + info.latest : "";
       const newer = ["available", "ready", "downloading"].includes(phase);
@@ -3291,7 +3292,7 @@
         current: "You’re up to date.",
         available: version + " available · " + fmtBytes(info.size),
         downloading: "Downloading " + fmtBytes(info.received) + " of " + fmtBytes(info.size),
-        ready: version + " downloaded and verified.",
+        ready: version + " downloaded and verified." + (info.error ? " Couldn’t confirm the latest version. " + info.error : ""),
         installing: "Setup is starting. You can close this window.",
         error: info.error,
       })[phase] || "";
@@ -3306,14 +3307,19 @@
       action.textContent = phase === "ready" ? "Quit Vault and install" : phase === "available" && info.desktop
         ? "Download update" : "Check again";
       action.disabled = ["checking", "downloading", "installing"].includes(phase);
+      refresh.classList.toggle("hidden", !(phase === "ready" || (phase === "available" && info.desktop)));
+      refresh.disabled = false;
       if (phase === "installing") setTimeout(() => window.close(), 1200);
       clearTimeout(timer);
       if (phase === "checking" || phase === "downloading") timer = setTimeout(() => request(), 600);
     }
     async function request(kind, enabled) {
-      if (busy) return;
+      if (busy) {
+        if (kind === "check") pendingCheck = true;
+        return;
+      }
       busy = true;
-      action.disabled = $("update-auto").disabled = true;
+      refresh.disabled = action.disabled = $("update-auto").disabled = true;
       try {
         const install = kind === "install";
         info = await api(install ? "/api/updates/install" : "/api/updates", kind ? {
@@ -3325,12 +3331,17 @@
         $("update-status").textContent = err.message;
       } finally {
         busy = false;
+        if (pendingCheck) {
+          pendingCheck = false;
+          request("check");
+        }
       }
     }
     open.addEventListener("click", () => {
       dialog.showModal();
-      request(["available", "downloading", "ready", "checking"].includes(info.phase) ? null : "check");
+      request("check");
     });
+    refresh.addEventListener("click", () => request("check"));
     $("update-auto").addEventListener("change", e => request("preference", e.target.checked));
     action.addEventListener("click", () => {
       if (info.phase === "ready" && state.scopeDirty) {
@@ -3340,7 +3351,7 @@
       request(info.phase === "ready" ? "install" : info.phase === "available" && info.desktop ? "download" : "check");
     });
     request("daily");
-    setInterval(() => { if (info.automatic && !dialog.open && info.phase !== "ready") request("daily"); }, 3600000);
+    setInterval(() => { if (info.automatic && !dialog.open) request("daily"); }, 3600000);
   }
 
   function bindEvents() {

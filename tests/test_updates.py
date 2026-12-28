@@ -87,3 +87,31 @@ def test_confirmation_rechecks_installer_and_blocks_busy_vault(tmp_path, monkeyp
         installer.unlink()
     finally:
         app.close()
+
+
+def test_refresh_verified_download(tmp_path, monkeypatch):
+    updates = u.Updates(Mock())
+    installer = tmp_path / 'verified.exe'
+    installer.write_bytes(b'test')
+    updates.file, updates.phase = installer, 'ready'
+    updates.release = u.parse_release(release(), '1.0.0')
+    updates.pid = 123
+    monkeypatch.setattr(u.threading, 'Thread', Mock())
+    latest = Mock(return_value=updates.release.copy())
+    monkeypatch.setattr(u, '_latest', latest)
+
+    def refresh():
+        assert updates.request({'action': 'check'})['phase'] == 'checking'
+        updates._run()
+        return updates.status()
+
+    assert refresh()['phase'] == 'ready'
+    latest.side_effect = u.UpdateError('offline')
+    assert refresh()['error'] == 'offline'
+    assert updates.phase == 'ready' and installer.is_file()
+    latest.side_effect = None
+    latest.return_value = dict(updates.release, version='2.13.0')
+    assert refresh()['latest'] == '2.13.0'
+    assert updates.phase == 'available' and not installer.exists()
+    with pytest.raises(u.UpdateError):
+        updates.install('2.10.0')
