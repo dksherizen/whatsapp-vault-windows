@@ -60,16 +60,31 @@ jobs:
           python -m checks.local_originals
           python -m checks.archive_refresh
 
+  native-beta:
+    if: github.ref == 'refs/heads/beta/2.0' || github.head_ref == 'beta/2.0' || github.base_ref == 'beta/2.0'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Compile and exercise the native beta with synthetic data
-        if: runner.os == 'Windows' && (github.ref == 'refs/heads/beta/2.0' || github.head_ref == 'beta/2.0' || github.base_ref == 'beta/2.0')
         shell: pwsh
         run: |
           .\build-windows.ps1
-          python -B -m checks.native_smoke
+          $result = python -B -m checks.native_smoke 2>&1
+          $code = $LASTEXITCODE
+          $result
+          if ($code) {
+            $result | Select-Object -Last 18 | ForEach-Object { Write-Output "::error::$_" }
+            exit $code
+          }
 
   beta-portable:
     if: github.event_name == 'push' && github.ref == 'refs/heads/beta/2.0'
-    needs: test
+    needs: [test, native-beta]
     runs-on: windows-latest
     permissions:
       contents: read
