@@ -26,7 +26,7 @@ import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from .db import VaultDB, normalize_jid
 from .media import SHA256_RE, StoredMedia, guess_mime, open_media_stream, valid_media_path
@@ -73,6 +73,34 @@ class CloudSyncReport:
             "messages_deferred": self.messages_deferred,
             "ai_cleanup_pending": self.ai_cleanup_pending,
         }
+
+
+Progress = Callable[[str, int, int], None]
+
+
+def _tracked(items, phase, progress, total=None):
+    """Count processed items, including checks for existing or delayed originals."""
+    total = len(items) if total is None else total
+    if not progress:
+        yield from items
+        return
+    if total:
+        progress(phase, 0, total)
+    stride = max(1, total // 1000)
+    for n, item in enumerate(items, 1):
+        yield item
+        if n % stride == 0 or n == total:
+            progress(phase, n, total)
+
+
+class _OutgoingMessages(list):
+    """Keep the existing streaming JSON format while observing encoder progress."""
+    def __init__(self, messages, progress):
+        super().__init__(messages)
+        self.progress = progress
+
+    def __iter__(self):
+        return _tracked(super().__iter__(), "Writing messages to the sync folder", self.progress, len(self))
 
 
 def _atomic_write_bundle(target: Path, document: dict[str, Any]) -> None:
@@ -168,7 +196,8 @@ def connect_beta(db: VaultDB, folder: str) -> None:
     """Only pair dedicated roots. Never initialize a v1 archive or private vault."""
     previous = db.get_setting("sync_folder")
     if not folder:
-        db.set_settings({"sync_folder": "", "sync_v2_id": ""})
+        db.set_settings({"sync_folder": "", "sync_v2_id": "", "last_cloud_sync_ts": "",
+                         "folder_last_success": "", "folder_last_report": "", "folder_last_transfer": ""})
         return
     path = Path(folder).expanduser()
     if not path.is_absolute() or not path.is_dir() or path.resolve() != path:
@@ -189,9 +218,11 @@ def connect_beta(db: VaultDB, folder: str) -> None:
         with marker.open("x", encoding="ascii") as output:
             output.write(uuid.uuid4().hex)
     identity = read_identity(root)
+    settings = {"sync_folder": str(root), "sync_v2_id": identity}
     if not previous:
         db.reset_push_watermarks()
-    db.set_settings({"sync_folder": str(root), "sync_v2_id": identity})
+        settings.update(last_cloud_sync_ts="", folder_last_success="", folder_last_report="", folder_last_transfer="")
+    db.set_settings(settings)
 
 
 def read_identity(root: Path) -> str:
@@ -236,7 +267,7 @@ def ensure_sync_layout(sync_folder: Path) -> tuple[Path, Path]:
     return bundles_dir, media_dir
 
 
-def push_to_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
+def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress | None = None) -> dict[str, Any]:
     """Export locally unpushed allowed messages & media into one immutable .json.gz bundle.
 
     Strictly enforces Work-Chats-Only allowlist: when sync_filter_mode == 'selected',
@@ -245,6 +276,8 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
     bundles_dir, remote_media_dir = ensure_sync_layout(validate_sync_folder(db, sync_folder))
     machine_id = db.get_setting("machine_id", "pc")
     allowed_ids = db.get_effective_sync_chat_ids()
+    if progress:
+        progress("Preparing outgoing messages", 0, 0)
     payload = db.get_unpushed_payload(allowed_chat_ids=allowed_ids)
     # A bundle is immutable. Keep messages with missing/corrupt media in the
     # local queue until their blobs are available, without blocking other chats.
@@ -266,24 +299,25 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError):
             return None, False
 
-    def collect(results):
+    def collect(results, total, stage="Checking and copying outgoing originals"):
         nonlocal media_copied
-        for sha, copied in results:
+        for sha, copied in _tracked(results, stage, progress, total):
             if sha:
                 ready_shas.add(sha)
                 media_copied += int(copied)
 
     if parallel:
         with ThreadPoolExecutor(max_workers=6) as workers:
-            collect(workers.map(copy_one, payload["media"]))
+            collect(workers.map(copy_one, payload["media"]), len(payload["media"]))
     else:
-        collect(map(copy_one, payload["media"]))
+        collect(map(copy_one, payload["media"]), len(payload["media"]))
     # Other PCs can race even a small sequential batch. Revalidate deferred
     # paths and hashes once before leaving them queued for the next pass.
     if db.get_setting("sync_v2_id") and len(ready_shas) + len(exhausted_locks) < len(payload["media"]):
         time.sleep(.05)
-        collect(map(copy_one, (m for m in payload["media"]
-                               if m["sha256"] not in ready_shas and m["sha256"] not in exhausted_locks)))
+        retry = [m for m in payload["media"]
+                 if m["sha256"] not in ready_shas and m["sha256"] not in exhausted_locks]
+        collect(map(copy_one, retry), len(retry), "Retrying delayed originals")
 
     # The initial beta bundle must also carry selected chats without messages.
     if db.get_setting("sync_v2_id") and payload["messages"] and not db.get_applied_bundle_ids():
@@ -337,7 +371,11 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
         "media_enrichments": enrichments,
     }
     target = bundles_dir / f"{bundle_id}.json.gz"
+    if progress and payload["messages"]:
+        bundle_doc["messages"] = _OutgoingMessages(payload["messages"], progress)
     _atomic_write_bundle(target, bundle_doc)
+    if progress:
+        progress("Recording the completed message file", 0, 0)
 
     db.record_bundle(
         bundle_id=bundle_id,
@@ -447,7 +485,7 @@ def _enrichment_order(item: dict[str, Any]) -> tuple[str, ...]:
     return tuple(item.get(key) or "" for key in fields)
 
 
-def pull_from_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
+def pull_from_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress | None = None) -> dict[str, Any]:
     """Merge readable data now and retry incomplete bundles on the next sync."""
     bundles_dir, remote_media_dir = ensure_sync_layout(validate_sync_folder(db, sync_folder))
     applied = db.get_applied_bundle_ids()
@@ -460,10 +498,12 @@ def pull_from_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
     messages_pulled = media_pulled = enrichments_pulled = 0
     selected = db.get_setting("sync_filter_mode").strip().lower() != "all"
 
-    for bpath in bundle_files:
+    pending = [p for p in bundle_files if p.name[:-len(".json.gz")] not in applied]
+    for number, bpath in enumerate(pending, 1):
+        batch = f" ({number} of {len(pending)})"
+        if progress:
+            progress("Reading incoming bundle" + batch, 0, 0)
         bundle_id = bpath.name[:-len(".json.gz")]
-        if bundle_id in applied:
-            continue
         try:
             doc = _read_bundle(bpath, bundle_id)
         except (OSError, ValueError, TypeError, OverflowError, EOFError, RecursionError, zlib.error):
@@ -478,7 +518,7 @@ def pull_from_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
         # Cloud providers can deliver the bundle before its attachments. Never
         # drop a reference: the SHA is also part of the deduplication fingerprint.
         missing = set()
-        for media in media_list:
+        for media in _tracked(media_list, "Checking incoming originals" + batch, progress):
             try:
                 if _pull_media(db, remote_media_dir, media):
                     media_pulled += 1
@@ -507,7 +547,7 @@ def pull_from_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
                 )
                 local_titles[jid] = ch.get("title") or ""
 
-            for msg in messages:
+            for msg in _tracked(messages, "Merging incoming messages" + batch, progress):
                 msha = msg.get("media_sha256") or None
                 if msha in missing:
                     continue
@@ -642,13 +682,16 @@ def sync_with_shared_folder(
     sync_folder: Path,
     *,
     refresh_ai_archive: bool = True,
+    progress: Progress | None = None,
 ) -> CloudSyncReport:
     """Perform a full conflict-free Pull + Push cycle with a shared folder."""
     started = time.time()
     sync_root = validate_sync_folder(db, sync_folder)
 
-    pulled = pull_from_shared_folder(db, sync_root)
-    pushed = push_to_shared_folder(db, sync_root)
+    pulled = pull_from_shared_folder(db, sync_root, progress=progress)
+    pushed = push_to_shared_folder(db, sync_root, progress=progress)
+    if progress:
+        progress("Checking the sync result", 0, 0)
 
     ai_written = 0
     mirror_enabled = not db.get_setting("sync_v2_id") and refresh_ai_archive and db.get_setting("ai_archive_enabled", "1") != "0"
@@ -660,7 +703,6 @@ def sync_with_shared_folder(
             ai_written = ai_rep.files_written
 
     now = time.time()
-    db.set_setting("last_cloud_sync_ts", str(now))
 
     report = CloudSyncReport(
         sync_folder=str(sync_root),
@@ -704,6 +746,14 @@ def sync_with_shared_folder(
         media_added=report.media_pulled,
         detail=detail,
     )
+    settings = {"last_cloud_sync_ts": str(now)}
+    if db.get_setting("sync_v2_id"):
+        settings["folder_last_report"] = json.dumps(dict(report.to_dict(), elapsed=max(0, int(now - started))))
+        if report.messages_pushed or report.messages_pulled or report.media_pushed or report.media_pulled:
+            settings["folder_last_transfer"] = settings["folder_last_report"]
+        if not partial:
+            settings["folder_last_success"] = str(now)
+    db.set_settings(settings)
     return report
 
 
@@ -750,6 +800,13 @@ def get_cloud_sync_status(db: VaultDB) -> dict[str, Any]:
         "reachable": reachable,
         "machine_id": machine_id,
         "last_sync_ts": last_ts,
+        "last_success_ts": float(db.get_setting("folder_last_success") or 0) or None,
+        "last_report": json.loads(db.get_setting("folder_last_report") or "null"),
+        "last_transfer": json.loads(db.get_setting("folder_last_transfer") or "null"),
+        "local_folder": str(db.db_path.parent),
+        "local_messages": stats["messages_count"],
+        "local_chats": stats["chats_count"],
+        "local_originals": stats["media_count"],
         "unpushed_messages": unpushed_eligible,
         "applied_bundles": stats["applied_bundles"],
         "remote_bundles": remote_bundles,

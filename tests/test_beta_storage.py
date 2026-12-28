@@ -280,3 +280,34 @@ while not (root/'quit').exists():time.sleep(.05)
     finally:
         (tmp_path/"quit").touch(exist_ok=True)
         proc.wait(timeout=20)
+
+
+def test_desktop_quit_requires_confirmation_and_stops_accepting_work(tmp_path):
+    from contextlib import closing
+    from http.client import HTTPConnection
+    from threading import Thread
+    from whatsapp_vault.config import VaultConfig
+    from whatsapp_vault.server import VaultApp, VaultHTTPServer
+    from unittest.mock import patch
+
+    with patch("whatsapp_vault.usb_automation.WindowsPassword.read", return_value=None), \
+            closing(VaultApp(VaultConfig(tmp_path))) as app, VaultHTTPServer(app) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+
+        def quit_request(body, token):
+            with closing(HTTPConnection("127.0.0.1", server.bound_port, timeout=5)) as client:
+                client.request("POST", "/api/desktop/quit", body,
+                               {"Origin": f"http://127.0.0.1:{server.bound_port}", "X-Vault-Token": token, "Content-Type": "application/json"})
+                return client.getresponse().status
+
+        try:
+            app.desktop_attached = True
+            assert quit_request('{"confirm":true}', "wrong") == 401
+            assert quit_request('{}', app.token) == 400
+            assert worker.is_alive()
+            assert quit_request('{"confirm":true}', app.token) == 200
+            worker.join(5)
+            assert not worker.is_alive() and app.usb_auto.stop.is_set()
+        finally:
+            server.shutdown()

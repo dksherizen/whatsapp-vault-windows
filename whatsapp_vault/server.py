@@ -98,6 +98,8 @@ class VaultApp:
         self.db = VaultDB(self.config.db_path, media_store=self.media_store)
         self.token = token or secrets.token_urlsafe(24)
         self.sync_lock = threading.RLock()
+        # Immutable snapshots let the desktop poll even during a bulk SQLite write.
+        self.folder_progress = {"state": "idle", "run": ""}
         # Media reviews never cache a backup password.
         self.pending_media: MediaPlan | None = None
         self.ai_archive_dir = self.config.data_dir / "ai-archive"
@@ -116,6 +118,7 @@ class VaultApp:
         self.updates = Updates(self.db)
         self.request_lock = threading.Lock()
         self.active_posts = 0
+        self.desktop_attached = False
 
     def begin_update(self, version):
         with self.request_lock, self.usb_auto.lock:
@@ -156,6 +159,36 @@ class VaultApp:
         with self.sync_lock:
             return self._refresh_after_import(usb=True)
 
+    def sync_folder(self, folder: Path, *, refresh_ai_archive: bool):
+        """Run under sync_lock. A completed local pass says nothing about provider delivery."""
+        start = time.monotonic()
+        run = secrets.token_hex(8)
+
+        def progress(stage, done, total):
+            self.folder_progress = dict(state="running", run=run, stage=stage, done=done,
+                                        total=total, start=start)
+
+        progress("Checking the shared folder", 0, 0)
+        try:
+            if not self.db.get_setting("sync_v2_id") and not folder.is_dir():
+                raise RuntimeError("Shared folder unavailable. Reconnect it and sync again.")
+            report = sync_with_shared_folder(
+                self.db, folder, refresh_ai_archive=refresh_ai_archive, progress=progress
+            )
+        except Exception:
+            self.folder_progress = dict(state="failed", run=run, elapsed=int(time.monotonic() - start))
+            raise
+        pending = report.bundles_pending or report.messages_deferred or report.ai_cleanup_pending
+        self.folder_progress = dict(state="pending" if pending else "complete", run=run,
+                                    elapsed=int(time.monotonic() - start), report=report.to_dict())
+        return report
+
+    def sync_snapshot(self):
+        snapshot = self.folder_progress.copy()
+        if snapshot["state"] == "running":
+            snapshot["elapsed"] = int(time.monotonic() - snapshot.pop("start"))
+        return snapshot
+
     def auto_sync(self) -> dict[str, Any]:
         """One desktop timer pass. Never queue behind an import or pair a folder."""
         if not self.sync_lock.acquire(blocking=False):
@@ -170,11 +203,11 @@ class VaultApp:
                 return {"state": "busy"}
             if self.db.get_sync_filter()["needs_review"]:
                 return {"state": "review"}
-            report = sync_with_shared_folder(self.db, Path(folder), refresh_ai_archive=False)
+            report = self.sync_folder(Path(folder), refresh_ai_archive=False)
             pending = report.bundles_pending or report.messages_deferred or report.ai_cleanup_pending
             state = "pending" if pending else "checked"
             if self.db.get_setting("ai_archive_enabled", "1") != "0" and (
-                report.bundles_pulled or self.db.get_setting("auto_index_retry") == "1"
+                report.bundles_pulled or report.messages_pulled or self.db.get_setting("auto_index_retry") == "1"
             ):
                 try:
                     build_ai_archive(self.db, self.ai_archive_dir, full_rebuild=False, automatic=True)
@@ -206,15 +239,13 @@ class VaultApp:
         sync_folder = self.db.get_setting("sync_folder", "").strip()
         if sync_folder:
             sf_path = Path(sync_folder).expanduser()
-            if sf_path.exists() and sf_path.is_dir():
+            if self.db.get_setting("sync_v2_id") or (sf_path.exists() and sf_path.is_dir()):
                 try:
                     if usb:
                         self.usb_manager._phase("syncing", "Syncing the shared folder using your saved privacy settings…")
-                    creport = sync_with_shared_folder(
-                        self.db, sf_path, refresh_ai_archive=ai_on
-                    )
+                    creport = self.sync_folder(sf_path, refresh_ai_archive=ai_on)
                     out["cloud_sync"] = creport.to_dict()
-                    if ai_on and self.db.get_setting("sync_v2_id") and creport.bundles_pulled:
+                    if ai_on and self.db.get_setting("sync_v2_id") and (creport.bundles_pulled or creport.messages_pulled):
                         try:
                             out["ai_archive"] = build_ai_archive(
                                 self.db, self.ai_archive_dir, full_rebuild=False, automatic=True
@@ -690,10 +721,20 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/usb/status":
                 app = self.server.app
-                self._send_json({**app.usb_manager.get_state(), "automation": app.usb_auto.status()})
+                session = qs.get("log_session", [""])[0]
+                offset = int(qs.get("log_from", ["0"])[0])
+                self._send_json({**app.usb_manager.get_state(session, offset), "automation": app.usb_auto.status()})
                 return
             if path == "/api/usb/staged":
-                self._send_json({"staged": self.server.app.usb_manager.list_staged_backups()})
+                manager = self.server.app.usb_manager
+                if qs.get("summary") == ["1"]:
+                    summary = {}
+                    self._send_json({"staged": manager.list_staged_backups(summary=summary), **summary})
+                else:
+                    self._send_json({"staged": manager.list_staged_backups()})
+                return
+            if path == "/api/sync/progress":
+                self._send_json(self.server.app.sync_snapshot())
                 return
             if path == "/api/sync/conflicts":
                 self._send_json({"conflicts": self.server.app.db.conflict_samples()})
@@ -808,6 +849,13 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_post(self, path: str, app: VaultApp) -> None:
         try:
+            if path == "/api/desktop/quit" and app.desktop_attached:
+                if self._read_json_body() != {"confirm": True}:
+                    raise ValueError("Confirm closing Vault.")
+                app.usb_auto.stop.set()
+                self._send_json({"closing": True})
+                self.server.shutdown()
+                return
             if path == "/api/updates":
                 self._send_json(app.updates.request(self._read_json_body()))
                 return
@@ -1213,6 +1261,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 if body.get("storage_v2") is True or app.db.get_setting("sync_v2_id"):
                     from .cloud_sync import connect_beta
                     connect_beta(app.db, new_folder)
+                    app.folder_progress = {"state": "idle", "run": ""}
                     self._send_json({"cloud_sync": get_cloud_sync_status(app.db),
                                      "ai_archive": get_ai_archive_status(app.db, app.ai_archive_dir)})
                     return
@@ -1246,12 +1295,8 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             sync_folder = app.db.get_setting("sync_folder", "").strip()
             if not sync_folder:
                 raise ValueError("Configure a shared sync folder (Google Drive / OneDrive / NAS) first.")
-            if not Path(sync_folder).is_dir():
-                raise RuntimeError("Shared folder unavailable. Reconnect it and sync again.")
             ai_on = app.db.get_setting("ai_archive_enabled", "1") != "0"
-            report = sync_with_shared_folder(
-                app.db, Path(sync_folder), refresh_ai_archive=ai_on
-            )
+            report = app.sync_folder(Path(sync_folder), refresh_ai_archive=ai_on)
             warning = ""
             if ai_on:
                 try:

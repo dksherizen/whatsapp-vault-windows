@@ -53,7 +53,7 @@ namespace WhatsAppVaultLauncher
                             System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
                             return;
                         }
-                        if (!String.IsNullOrEmpty(_launchUrl) && reopen.WaitOne(0))
+                        if (!_quitting && !String.IsNullOrEmpty(_launchUrl) && reopen.WaitOne(0))
                             OpenAppWindow(_launchUrl);
                     };
                     timer.Start();
@@ -76,7 +76,7 @@ namespace WhatsAppVaultLauncher
                 {
                     MessageBox.Show(
                         "WhatsApp Vault could not find a Python runtime.\n\n" +
-                        "If you are using the portable coworker bundle, make sure the 'python' folder stays next to WhatsAppVault.exe.\n" +
+                        "If you are using the portable coworker bundle, make sure the 'python' folder stays next to WhatsAppVaultBeta.exe.\n" +
                         "Otherwise, install Python 3.10+ and add it to PATH.",
                         "WhatsApp Vault",
                         MessageBoxButtons.OK,
@@ -96,7 +96,6 @@ namespace WhatsAppVaultLauncher
                         "WhatsApp Vault",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error);
-                    StopBackend();
                     return;
                 }
 
@@ -112,10 +111,33 @@ namespace WhatsAppVaultLauncher
                     menu.Items.Add("Open WhatsApp Vault", null, (s, e) => OpenAppWindow(_launchUrl));
                     menu.Items.Add("Check Apple USB Driver", null, (s, e) => ShowAppleDriverStatusDialog());
                     menu.Items.Add(new ToolStripSeparator());
-                    menu.Items.Add("Quit Vault 2.0 Beta", null, (s, e) =>
+                    menu.Items.Add("Quit Vault 2.0 Beta", null, async (s, e) =>
                     {
+                        if (_quitting) return;
+                        _quitting = true;
+                        try
+                        {
+                            if (!_backend.HasExited)
+                            {
+                                await _desktop.PrepareToQuit();
+                                _desktop.Window.Hide();
+                                tray.Text = "Finishing Vault writes before closing";
+                                menu.Enabled = false;
+                                // Hold the single-instance handle until Python drains active writes.
+                                await System.Threading.Tasks.Task.Run(() => _backend.WaitForExit());
+                            }
+                        }
+                        catch (Exception error)
+                        {
+                            if (!_backend.HasExited)
+                            {
+                                _quitting = false;
+                                menu.Enabled = true;
+                                MessageBox.Show("Could not close Vault safely. " + error.Message);
+                                return;
+                            }
+                        }
                         tray.Visible = false;
-                        StopBackend();
                         System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
                     });
 
@@ -127,13 +149,13 @@ namespace WhatsAppVaultLauncher
             finally
             {
                 TryDelete(urlFile);
-                StopBackend();
+                // On unexpected exit the backend watches this process and finishes pending writes.
             }
         }
 
         private static string ResolvePythonExecutable(string workingDir)
         {
-            // 1. Prefer bundled portable Python right next to WhatsAppVault.exe
+            // 1. Prefer bundled portable Python right next to WhatsAppVaultBeta.exe
             string bundledPyW = Path.Combine(workingDir, "python", "pythonw.exe");
             if (File.Exists(bundledPyW)) return bundledPyW;
 
@@ -301,15 +323,7 @@ namespace WhatsAppVaultLauncher
             return null;
         }
 
-        private static void StopBackend()
-        {
-            try
-            {
-                if (_backend != null && !_backend.HasExited)
-                    _backend.Kill();
-            }
-            catch { }
-        }
+        private static bool _quitting;
 
         private static Icon LoadTrayIcon()
         {

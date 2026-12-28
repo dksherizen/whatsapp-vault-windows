@@ -16,7 +16,8 @@ using Microsoft.Win32;
 using Row = System.Collections.Generic.Dictionary<string,object>;
 
 namespace WhatsAppVaultLauncher {
-internal sealed class Desktop {
+internal sealed class Desktop : System.Windows.Forms.IWin32Window {
+    IntPtr System.Windows.Forms.IWin32Window.Handle { get { return new System.Windows.Interop.WindowInteropHelper(Window).Handle; } }
     internal readonly Window Window;
     readonly string origin, token;
     readonly DispatcherTimer timer = new DispatcherTimer();
@@ -59,8 +60,20 @@ internal sealed class Desktop {
         try { await fn(); }
         catch(Exception ex) { Say("Status",ex.Message); }
     }
+    readonly HashSet<string> pendingClicks=new HashSet<string>();
     void Click(string name,Func<Task> fn) {
-        B(name).Click+=async (s,e)=>{ B(name).IsEnabled=false; await Run(fn); B(name).IsEnabled=true; };
+        var button=B(name);
+        button.Click+=async (s,e)=>{
+            if(!pendingClicks.Add(name))return;
+            button.IsEnabled=false;
+            try { await Run(fn); }
+            finally {
+                pendingClicks.Remove(name);
+                button.IsEnabled=true;
+                UpdateActions();
+                FolderControls();
+            }
+        };
     }
     sealed class LocalClient : WebClient {
         protected override WebRequest GetWebRequest(Uri uri){
@@ -87,17 +100,29 @@ internal sealed class Desktop {
                     return (Row)json.DeserializeObject(text);
                 } catch(WebException ex) {
                     if(ex.Response==null) throw;
-                    using(var reader=new StreamReader(ex.Response.GetResponseStream()))
-                        throw new Exception(S(json.Deserialize<Row>(reader.ReadToEnd()),"error"));
+                    string detail;
+                    using(var reader=new StreamReader(ex.Response.GetResponseStream())){
+                        try { detail=S(json.Deserialize<Row>(reader.ReadToEnd()),"error"); }
+                        catch(ArgumentException){ throw new IOException("Vault could not read the server response.",ex); }
+                        catch(InvalidOperationException){ throw new IOException("Vault returned an unexpected response.",ex); }
+                    }
+                    throw new IOException(String.IsNullOrEmpty(detail)?ex.Message:detail,ex);
                 }
             }
         });
+    }
+    internal async Task PrepareToQuit(){
+        timer.Stop();
+        folderTimer.Stop();
+        try { await Api("desktop/quit",new {confirm=true}); }
+        catch { timer.Start(); folderTimer.Start(); throw; }
     }
     internal Desktop(string url) {
         var uri=new Uri(url);
         if(uri.Scheme!="http" || uri.Host!="127.0.0.1" || !uri.Query.StartsWith("?token=")) throw new InvalidDataException();
         origin=uri.GetLeftPart(UriPartial.Authority);
         token=uri.Query.Substring(7);
+        ServicePointManager.FindServicePoint(uri,null).ConnectionLimit=8;
         using(var input=typeof(Desktop).Assembly.GetManifestResourceStream("Vault.xaml"))
             Window=(Window)XamlReader.Load(input);
         tabs=Get<TabControl>("Tabs");
@@ -155,9 +180,16 @@ internal sealed class Desktop {
             if(tabs.SelectedIndex==1) await Run(UsbStatus);
             if(tabs.SelectedIndex==2) {
                 if(scope==null) await Run(Archive);
-                else await Run(async()=>ShowCoverage(await Api("sync/status")));
+                else await Run(async()=>{
+                    var reply=await Api("sync/status");
+                    ShowCoverage(reply);
+                    StorageOverview(reply);
+                });
             }
         };
+        folderTimer.Interval=TimeSpan.FromSeconds(1);
+        folderTimer.Tick+=async (s,e)=>await PollFolder();
+        folderTimer.Start();
         timer.Interval=TimeSpan.FromSeconds(1);
         timer.Tick+=async(s,e)=>{
             if(DateTime.UtcNow>=nextSync) await AutoSync();
@@ -190,10 +222,11 @@ internal sealed class Desktop {
         int current=pairing;
         nextSync=DateTime.MaxValue;
         try{
-            if(syncing || !B("SyncNow").IsEnabled)return;
+            if(syncing || manualSync)return;
+            FolderControls();
             if(scope!=null){
                 try{ CheckScope(); }
-                catch{ SyncLabel("Auto sync paused · Review privacy"); return; }
+                catch{ SyncLabel("Auto sync paused · Review privacy"); Say("FolderWarning","Save or reload your privacy settings to resume syncing."); return; }
             }
             SyncLabel("Checking sync folder…");
             var response=await Api("sync/auto",new {});
@@ -201,14 +234,13 @@ internal sealed class Desktop {
             string state=S(response,"state");
             if(state=="local"){ SyncLabel(""); return; }
             if(state=="busy"){ SyncLabel("Vault busy · Will retry"); return; }
-            if(state=="review"){ SyncLabel("Auto sync paused · Review privacy"); return; }
+            if(state=="review"){ SyncLabel("Auto sync paused · Review privacy"); Say("FolderWarning","Review and save your privacy settings to resume syncing."); return; }
             var report=(Row)response["report"];
             bool conflicts=Convert.ToInt32(response["conflicts"])>0;
             if(state=="checked" && !conflicts)SyncLabel("Folder checked "+DateTime.Now.ToString("t"),true);
             else SyncLabel(state=="index"?"Index delayed · Will retry":state=="pending"?"Transfers pending · Will retry":"Review sync conflicts");
-            string summary=String.Format("Automatic sync every five minutes · {0} messages received · {1} sent · {2} bundles pending · {3} messages deferred",report["messages_pulled"],report["messages_pushed"],report["bundles_pending"],report["messages_deferred"]);
-            if(scope!=null)Say("SyncInfo",summary);
-            refreshIncoming |= Convert.ToInt32(report["bundles_pulled"])>0;
+            if(scope!=null){ShowTransfer(report);Say("FolderWarning","");}
+            refreshIncoming |= Convert.ToInt32(report["bundles_pulled"])>0 || Convert.ToInt32(report["messages_pulled"])>0;
             if(refreshIncoming && !searching && !loading){
                 var active=chat;
                 int serial=generation;
@@ -216,7 +248,7 @@ internal sealed class Desktop {
                 if(scope!=null && current==pairing){
                     await Archive(true);
                     if(current!=pairing)return;
-                    Say("SyncInfo",summary);
+                    ShowTransfer(report);
                 }
                 if(searching || loading || serial!=generation || active!=chat)return;
                 var view=Scroll(thread);
@@ -228,10 +260,11 @@ internal sealed class Desktop {
         }catch(Exception ex){
             if(current==pairing){
                 SyncLabel("Sync interrupted · Will retry");
-                Say("SyncInfo",ex.Message);
+                Say("FolderWarning",ex.Message);
             }
         }finally{
             autoRunning=false;
+            FolderControls();
             nextSync=current==pairing?DateTime.UtcNow.AddMinutes(5):DateTime.UtcNow;
         }
     }
@@ -375,7 +408,7 @@ internal sealed class Desktop {
             }
             if(new[]{"mov","mp4","m4a","wav","mp3"}.Contains(ext)){
                 string root=Environment.GetEnvironmentVariable("WHATSAPP_VAULT_DATA_DIR");
-                if(String.IsNullOrWhiteSpace(root))root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WhatsAppVault");
+                if(String.IsNullOrWhiteSpace(root))root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WhatsAppVault-Beta2");
                 string file=Path.Combine(root,"media",hash.Substring(0,2),hash+"."+ext);
                 if(File.Exists(file) && (File.GetAttributes(file)&FileAttributes.ReparsePoint)==0){
                     var player=new MediaElement{LoadedBehavior=MediaState.Manual,UnloadedBehavior=MediaState.Close};
@@ -428,10 +461,124 @@ internal sealed class Desktop {
         string id=Device();
         bool saved=id==savedPhone && Password()=="";
         if(scope!=null)CheckScope();
-        if(!Confirm("Back up all chats"+(media?" with available media":"")+"? Saved sync and privacy settings apply."))return;
+        var savedCopies=await Api("usb/staged?summary=1");
+        var copy=Arr(savedCopies,"staged").Cast<Row>().FirstOrDefault(r=>!On(r,"pick_chats") &&
+            String.Equals(S(r,"udid"),id,StringComparison.OrdinalIgnoreCase) && (!media || !On(r,"quick")));
+        string warning=copy==null?"":"Already saved on this PC · "+SourceLabel(copy)+"\nTo import it without USB, choose No and use Existing backup.\n\n";
+        if(!Confirm(warning+"Back up all chats"+(media?" with available media":"")+"? Saved sync and privacy settings apply.")){
+            if(copy!=null){
+                await FindSaved();
+                var sources=Get<ComboBox>("Sources");
+                sources.SelectedItem=sources.Items.Cast<ComboBoxItem>().FirstOrDefault(i=>S((Row)i.Tag,"path")==S(copy,"path"));
+                sources.BringIntoView();
+            }
+            return;
+        }
+        if(copy!=null && !Yes("Incremental") && !Confirm("Start a full transfer instead of reusing the saved backup?"))return;
+        Say("Status","");
         await Api("usb/start",new {udid=id,password=saved?null:Password(),use_saved=saved,incremental=Yes("Incremental"),include_media=media});
         Get<PasswordBox>("Password").Clear();
         await UsbStatus();
+    }
+    string logSession="", readyPath="", lastScan="";
+    bool readyEncrypted;
+    int logCount, statusRequest, scanRequest;
+    bool usbBusy, importingSaved, canCancel;
+
+    void UpdateLog(Row data){
+        var box=Box("Logs");
+        var lines=Arr(data,"logs");
+        string session=S(data,"log_session");
+        bool reset=session!=logSession || Convert.ToInt32(data["log_from"])==0;
+        if(!reset && lines.Length==0)return;
+        double top=box.VerticalOffset;
+        bool follow=reset || (box.SelectionLength==0 && top+box.ViewportHeight>=box.ExtentHeight-2);
+        int start=box.SelectionStart, length=box.SelectionLength;
+        if(reset){
+            box.Clear();
+            logSession=session;
+            logCount=0;
+        }
+        if(lines.Length>0){
+            box.AppendText((logCount==0?"":Environment.NewLine)+String.Join(Environment.NewLine,lines));
+            logCount+=lines.Length;
+            if(follow)box.ScrollToEnd();
+            else {
+                box.Select(start,length);
+                box.ScrollToVerticalOffset(top);
+            }
+        }
+        B("CopyLog").IsEnabled=B("SaveLog").IsEnabled=logCount>0;
+        Say("LogInfo",logCount+" events");
+    }
+
+    void UpdateActions(){
+        var item=Get<ComboBox>("Sources").SelectedItem as ComboBoxItem;
+        bool idle=!usbBusy && !importingSaved && !pendingClicks.Overlaps(new[]{"Quick","Full","Pick","ReadyImport","Import","Preview"});
+        B("Cancel").IsEnabled=canCancel && !pendingClicks.Contains("Cancel");
+        B("Import").IsEnabled=idle && item!=null && !On((Row)item.Tag,"pick_chats");
+        B("Preview").IsEnabled=idle && item!=null;
+        B("Quick").IsEnabled=B("Full").IsEnabled=B("Pick").IsEnabled=idle;
+        B("ReadyImport").IsEnabled=idle && readyPath!="";
+        Get<ComboBox>("Sources").IsEnabled=idle && Get<ComboBox>("Sources").Items.Count>0;
+    }
+
+    string SourceLabel(Row r){
+        return (On(r,"pick_chats")?"Chat selection":On(r,"quick")?"Quick Backup":"Media backup")+
+            "   ·   "+Date(r,"updated_at")+"   "+S(r,"device_name")+(On(r,"encrypted")?"   ·   Password required":"");
+    }
+
+    async Task FindSaved(){
+        int request=++scanRequest;
+        Say("SourceInfo","Looking for backups saved by this beta…");
+        Row result;
+        try { result=await Api("usb/staged?summary=1"); }
+        catch {
+            if(request==scanRequest)Say("SourceInfo","Could not read saved backups. Check folder access and try again.");
+            throw;
+        }
+        if(request!=scanRequest)return;
+        var sources=Get<ComboBox>("Sources");
+        var old=sources.SelectedItem as ComboBoxItem;
+        string wanted=readyPath!=""?readyPath:old==null?"":S((Row)old.Tag,"path");
+        sources.Items.Clear();
+        foreach(Row r in Arr(result,"staged")){
+            var item=new ComboBoxItem {Tag=r,Content=SourceLabel(r)};
+            sources.Items.Add(item);
+            if(S(r,"path")==wanted)sources.SelectedItem=item;
+        }
+        if(sources.Items.Count==1 && readyPath=="")sources.SelectedIndex=0;
+        string info=sources.Items.Count==0?"No completed backups found in this beta profile.":
+            sources.Items.Count+" saved here. "+(sources.SelectedIndex<0?"Choose a backup below.":"Review the selected backup below.");
+        if(usbBusy)info="Vault is busy. A backup being updated may be unavailable until the iPhone finishes. This list will refresh automatically.";
+        else if(On(result,"incomplete"))info+=" An unfinished backup cannot be imported.";
+        if(On(result,"unreadable"))info+=" Some folders could not be read. Check folder access.";
+        Say("SourceInfo",info);
+        UpdateActions();
+    }
+
+    async Task ImportSaved(Row source){
+        if(usbBusy || importingSaved)return;
+        if(On(source,"pick_chats"))throw new Exception("Preview this backup and select the chats to import.");
+        if(On(source,"encrypted") && Password()==""){
+            Get<PasswordBox>("Password").Focus();
+            throw new Exception("Enter your backup password above, then import without USB.");
+        }
+        importingSaved=true;
+        UpdateActions();
+        try {
+            var filter=await ConfirmMerge(source,"Import saved chats and available attachments without USB");
+            if(filter==null)return;
+            Say("Status","Importing saved backup…");
+            var body=new {path=S(source,"path"),password=Password(),kind="itunes_backup",expected_filter=filter};
+            await Api(On(source,"external")?"import/local-path":"usb/import-staged",body);
+            await Imported();
+            Say("Status","Import complete. Open Chats to review your messages.");
+        } finally {
+            importingSaved=false;
+            UpdateActions();
+        }
+        await Run(UsbStatus);
     }
     void BindBackup() {
         Click("Previous",async()=>{
@@ -468,28 +615,46 @@ internal sealed class Desktop {
         });
         Click("Pause",async()=>{await Api("usb/automation",new {action="update",udid=savedPhone,enabled=false,include_media=false});await UsbStatus();});
         Click("Forget",async()=>{if(Confirm("Stop automatic backups and forget the saved iPhone password?"))await Api("usb/automation",new {action="forget"});await UsbStatus();});
-        Click("Staged",async()=>{
-            var sources=Get<ComboBox>("Sources");
-            sources.Items.Clear();
-            Say("Status","Checking local backups…");
-            foreach(Row r in Arr(await Api("usb/staged"),"staged")){
-
-                sources.Items.Add(new ComboBoxItem { Tag=r,Content=S(r,"device_name")+"   "+Date(r,"updated_at")+"   "+S(r,"file_count")+" files"+(On(r,"pick_chats")?"   Pick chats":"")+(On(r,"quick")?"   Messages only":"") });
+        Click("ViewImported",()=>{tabs.SelectedIndex=0;return Task.FromResult(0);});
+        Click("CopyLog",()=>{
+            Clipboard.SetText(Box("Logs").Text);
+            Say("LogInfo","Copied all "+logCount+" events");
+            return Task.FromResult(0);
+        });
+        Click("SaveLog",()=>{
+            var dialog=new SaveFileDialog {FileName="Vault-backup-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".txt",Filter="Text file|*.txt",OverwritePrompt=true};
+            if(dialog.ShowDialog(Window)==true){
+                using(var file=new FileStream(dialog.FileName,FileMode.CreateNew,FileAccess.Write))
+                using(var writer=new StreamWriter(file,Encoding.UTF8))writer.Write(Box("Logs").Text);
+                Say("LogInfo","Saved all "+logCount+" events");
             }
-            Say("Status",sources.Items.Count+" local backups found");
+            return Task.FromResult(0);
+        });
+        Click("LogEnd",()=>{
+            Box("Logs").Select(Box("Logs").Text.Length,0);
+            Box("Logs").ScrollToEnd();
+            return Task.FromResult(0);
+        });
+        Click("Staged",FindSaved);
+        Click("ReadyImport",async()=>{
+            string path=readyPath;
+            if(path=="")return;
+            // The completed job already identifies the exact saved source.
+            // Do not depend on a directory rescan or choose another phone.
+            var sources=Get<ComboBox>("Sources");
+            ++scanRequest;
+            var item=sources.Items.Cast<ComboBoxItem>().FirstOrDefault(i=>S((Row)i.Tag,"path")==path && !On((Row)i.Tag,"external"));
+            if(item==null){
+                item=new ComboBoxItem {Content="Just saved on this PC",Tag=new Row{{"path",path},{"encrypted",readyEncrypted}}};
+                sources.Items.Add(item);
+            }
+            sources.SelectedItem=item;
+            await ImportSaved((Row)item.Tag);
         });
         BindPicker();
         Click("Import",async()=>{
             var item=Get<ComboBox>("Sources").SelectedItem as ComboBoxItem;
-            if(item==null)throw new Exception("Choose a local backup first.");
-            if(On((Row)item.Tag,"pick_chats"))throw new Exception("Preview this backup and select the chats to import.");
-            var selected=(Row)item.Tag;
-            var filter=await ConfirmMerge(selected,"All available chats and attachments");
-            if(filter==null)return;
-            Say("Status","Importing saved backup…");
-            var body=new {path=S(selected,"path"),password=Password(),kind="itunes_backup",expected_filter=filter};
-            await Api(On(selected,"external")?"import/local-path":"usb/import-staged",body);
-            await Imported();
+            if(item!=null)await ImportSaved((Row)item.Tag);
         });
         Click("Local",()=>{
             string folder=Choose();
@@ -498,6 +663,7 @@ internal sealed class Desktop {
         });
     }
     void SelectFolder(string folder){
+        ++scanRequest;
         var sources=Get<ComboBox>("Sources");
         sources.SelectedIndex=-1;
         if(!File.Exists(Path.Combine(folder,"Manifest.db")) || !File.Exists(Path.Combine(folder,"Manifest.plist")))
@@ -505,6 +671,7 @@ internal sealed class Desktop {
         var item=new ComboBoxItem{Content=folder,Tag=new Row{{"path",folder},{"external",true}}};
         sources.Items.Add(item);
         sources.SelectedItem=item;
+        Say("SourceInfo","Selected a backup folder on this PC.");
         Say("Status","Backup files found. Preview to verify the contents. Nothing imported.");
     }
     async Task<Row> ConfirmMerge(Row source,string action){
@@ -527,11 +694,13 @@ internal sealed class Desktop {
         var originals=Get<ComboBox>("Originals");
         var panel=Get<StackPanel>("Picker");
         Row source=null;
-        sources.SelectionChanged+=(s,e)=>{source=null;panel.Visibility=Visibility.Collapsed;};
+        sources.SelectionChanged+=(s,e)=>{UpdateActions();source=null;panel.Visibility=Visibility.Collapsed;};
         Click("Pick",async()=>{
             string phone=Device();
             if(!Confirm("Prepare a new list of chats by USB? After it completes, choose Find local Vault backups and preview the Pick chats entry."))return;
             await Api("usb/start",new {udid=phone,pick_chats=true,password=Password(),incremental=Yes("Incremental")});
+            Get<PasswordBox>("Password").Clear();
+            await UsbStatus();
         });
         Click("Preview",async()=>{
             var item=sources.SelectedItem as ComboBoxItem;
@@ -613,27 +782,67 @@ internal sealed class Desktop {
         if(chat!=null)await Page("latest");
     }
     async Task UsbStatus(){
-        var data=await Api("usb/status");
+        int request=++statusRequest;
+        var data=await Api("usb/status?log_session="+logSession+"&log_from="+logCount);
+        if(request!=statusRequest)return;
         var auto=(Row)data["automation"];
         savedPhone=S(auto,"udid");
         Say("AutoLabel",(On(auto,"enabled")?"Automatic Quick Backup on":"Automatic Quick Backup off")+"   "+S(auto,"notice"));
         var state=S(data,"status");
         bool active=state=="running" || state=="importing";
-        B("Cancel").IsEnabled=state=="running";
-        B("Quick").IsEnabled=B("Full").IsEnabled=!active;
-        Say("ProgressLabel",S(data,"message")+"   •   "+S(data,"kept_files")+" saved   ·   "+S(data,"discarded_files")+" skipped");
+        bool wasBusy=usbBusy;
+        usbBusy=active;
+        canCancel=state=="running";
+        string phase=S(data,"phase");
+        readyPath=(!active && !On(data,"pick_chats"))?S(data,"ready_path"):"";
+        readyEncrypted=phase=="awaiting_password";
+        Get<Border>("ReadyPanel").Visibility=readyPath==""?Visibility.Collapsed:Visibility.Visible;
+        if(readyPath!="")Say("ReadyInfo",phase=="awaiting_password"?
+            "Backup saved on this PC. Enter the password above, then import without reconnecting your iPhone.":
+            "Backup saved. Check your password if encrypted, then retry the import without another USB transfer.");
+        UpdateActions();
         var bar=Get<ProgressBar>("Progress");
-        bar.Value=Convert.ToDouble(data["percent"]);
-        bar.IsIndeterminate=active && bar.Value==0;
-        string logs=String.Join(Environment.NewLine,Arr(data,"logs"));
-        if(Box("Logs").Text!=logs){Box("Logs").Text=logs;Box("Logs").ScrollToEnd();}
-        if(state=="completed" && lastJob!=S(data,"started_at") && !On(data,"pick_chats") && !On(data,"staged_import")){
+        double percent=Convert.ToDouble(data["percent"]);
+        bar.Value=percent;
+        bar.Visibility=percent>0?Visibility.Visible:Visibility.Collapsed;
+        string stage=S(data,"stage_label");
+        if(phase=="completed" && Value(data,"last_report")!=null)stage="Import complete";
+        if(phase=="awaiting_password")stage="USB transfer complete · Import pending";
+        if(phase=="error" && On(data,"backup_saved"))stage="Backup saved · Import stopped";
+        if(percent>0 && phase!="error")stage+="   ·   "+percent.ToString("0.#")+"%";
+        else if(active)stage+="   ·   No percentage available yet";
+        Say("Stage",stage);
+        string counts=state=="running"?"   ·   "+S(data,"kept_files")+" files saved   ·   "+S(data,"discarded_files")+" skipped":"";
+        var report=Value(data,"last_report") as Row;
+        bool done=state=="completed" && report!=null;
+        B("ViewImported").Visibility=done?Visibility.Visible:Visibility.Collapsed;
+        string details=S(data,"message");
+        if(done){
+            details=String.Format("{0:N0} new messages   ·   {1:N0} already in Vault   ·   {2:N0} new media files   ·   {3:N0} reused",
+                report["messages_added"],report["messages_skipped"],report["media_added"],report["media_deduped"]);
+            int unavailable=Convert.ToInt32(report["media_unavailable"]);
+            if(unavailable>0)details+=String.Format("\n{0:N0} attachment references could not be matched safely. Messages were kept. Check Storage for coverage.",unavailable);
+            string original=S(report,"detail");
+            if(original!="" && S(data,"message").StartsWith(original))details+=S(data,"message").Substring(original.Length);
+            if(!On(data,"include_media"))details+="\nMessages only. Existing media was kept.";
+        }
+        Say("ProgressLabel",details+counts);
+        UpdateLog(data);
+        string key=logSession+":"+state+":"+readyPath;
+        if(tabs.SelectedIndex==1 && key!=lastScan){
+            lastScan=key;
+            await Run(FindSaved);
+        }
+        if(!active && wasBusy && state=="completed")
+            Say("Status",readyPath!=""?"Saved locally. Import without USB.":On(data,"pick_chats")?"Preview your saved chat list below.":"Import complete.");
+        if(state=="completed" && Value(data,"last_report")!=null && lastJob!=S(data,"started_at") && !On(data,"pick_chats") && !On(data,"staged_import")){
             lastJob=S(data,"started_at");await Imported();
         }
+
     }
     string Choose(){
         using(var dialog=new System.Windows.Forms.FolderBrowserDialog())
-            return dialog.ShowDialog()==System.Windows.Forms.DialogResult.OK?dialog.SelectedPath:null;
+            return dialog.ShowDialog(this)==System.Windows.Forms.DialogResult.OK?dialog.SelectedPath:null;
     }
     string When(Row r,string key) { return Value(r,key)==null?"unknown":Date(r,key); }
     void ShowCoverage(Row reply){
@@ -648,7 +857,7 @@ internal sealed class Desktop {
         detail+="\n"+CountText(c["unlinked"],"attachment message")+" without a file link   ·   "+CountText(c["untranscribed"],"audio message")+" without a transcript";
         detail+="\nAI index (pages use UTC) "+(On(ai,"refresh_interrupted")?"interrupted":When(ai,"last_updated_ts"))+"   ·   "+CountText(ai["messages_indexed"],"message")+" in "+CountText(ai["chats_indexed"],"chat");
         if(S(ai,"messages_indexed")!=S(c,"messages")) detail+="   ·   Check coverage before use";
-        if(On(cloud,"configured"))detail+="\nLast local sync pass "+When(cloud,"last_sync_ts")+"   ·   Check your cloud app for upload status.";
+
         Say("Coverage",detail);
     }
     async Task ReviewConflicts(){
@@ -671,16 +880,9 @@ internal sealed class Desktop {
         }
         ShowCoverage(reply);
         scope=(Row)reply["sync_filter"];
-        Get<TextBlock>("Shared").Text=S((Row)reply["cloud_sync"],"sync_folder");
-        var cloud=(Row)reply["cloud_sync"];
-        bool on=On(cloud,"configured");
-        Say("Mode",on?(On(cloud,"reachable")?"Local + cloud sync":"Cloud folder offline"):"Local only");
-        B("Share").Visibility=on?Visibility.Collapsed:Visibility.Visible;
-        B("Unshare").Visibility=B("SyncNow").Visibility=on?Visibility.Visible:Visibility.Collapsed;
-        Say("SyncInfo",on?CountText(cloud["unpushed_messages"],"message")+" waiting to send   ·   "+CountText(cloud["pending_remote_bundles"],"incoming bundle")+". Auto sync runs at startup, after imports and every five minutes, including in the tray.":"This beta uses a separate vault on this PC. Your installed vault stays untouched.");
+        StorageOverview(reply);
         Flag("Index").IsChecked=On((Row)reply["ai_archive"],"enabled");
 
-        Say("Scope","Saved privacy selection   ·   "+CountText(Arr(scope,"effective_chat_ids").Length,"chat")+" included");
         var list=Get<ListBox>("Selection");
         list.ItemsSource=people;
         list.UnselectAll();
@@ -726,31 +928,252 @@ internal sealed class Desktop {
            !new HashSet<object>(Arr(scope,"allowed_chat_ids")).SetEquals(selected))
             throw new Exception("Save or reload your privacy selection before continuing.");
     }
+    // Poll separately from the operation that owns sync_lock, including auto sync and USB imports.
+    readonly DispatcherTimer folderTimer=new DispatcherTimer();
+    bool folderPolling, folderRunning, manualSync;
+    string lastRenderedRun="", lastTransfer="";
+    static string Provider(string path){
+        string[] parts=path.Split('\\','/');
+        if(parts.Any(p=>p.Equals("My Drive",StringComparison.OrdinalIgnoreCase) || p.StartsWith("Google Drive",StringComparison.OrdinalIgnoreCase)))return "Google Drive";
+        if(parts.Any(p=>p.StartsWith("OneDrive",StringComparison.OrdinalIgnoreCase)))return "OneDrive";
+        if(parts.Any(p=>p.StartsWith("Dropbox",StringComparison.OrdinalIgnoreCase)))return "Dropbox";
+        return "Cloud";
+    }
+    static string Duration(object seconds){
+        var t=TimeSpan.FromSeconds(Convert.ToDouble(seconds));
+        return String.Format("{0:00}:{1:00}:{2:00}",(int)t.TotalHours,t.Minutes,t.Seconds);
+    }
+    static string Outgoing(Row reply){
+        var c=(Row)reply["coverage"];
+        var f=(Row)reply["sync_filter"];
+        return String.Format("{0:N0} chats   ·   {1:N0} messages   ·   {2:N0} linked originals",
+            Arr(f,"effective_chat_ids").Length,c["messages"],c["originals"]);
+    }
+    void FolderControls(){
+        bool available=!folderRunning && !autoRunning && !manualSync;
+        foreach(string key in new[]{"SyncNow","Unshare","SaveScope","Reload"})
+            B(key).IsEnabled=available && !pendingClicks.Contains(key);
+        B("SyncNow").Content=available?"Sync now":"Syncing…";
+        B("Share").IsEnabled=scope!=null && !pendingClicks.Contains("Share") && available;
+    }
+    void StorageOverview(Row reply){
+        var cloud=(Row)reply["cloud_sync"];
+        var filter=(Row)reply["sync_filter"];
+        bool connected=On(cloud,"configured");
+        string folderPath=S(cloud,"sync_folder");
+        string provider=Provider(folderPath);
+        Say("LocalPath",S(cloud,"local_folder"));
+        Say("LocalCounts",String.Format("{0:N0} chats   ·   {1:N0} messages   ·   {2:N0} originals",
+            cloud["local_chats"],cloud["local_messages"],cloud["local_originals"]));
+        Say("Mode",connected?provider+" folder"+(On(cloud,"reachable")?"":" offline"):"Local only");
+        Say("Shared",folderPath);
+        lastTransfer=TransferText(Value(cloud,"last_transfer") as Row);
+        Say("Scope","Outgoing selection   ·   "+Outgoing(reply));
+        Say("ScopeDetail",On(filter,"needs_review")?"Review your privacy settings before connecting.":
+            S(filter,"mode")=="all"?"All current and future chats, including available attachments.":"Only selected chats and name matches, including available attachments.");
+        B("Share").Visibility=connected?Visibility.Collapsed:Visibility.Visible;
+        B("Unshare").Visibility=B("SyncNow").Visibility=B("OpenShared").Visibility=connected?Visibility.Visible:Visibility.Collapsed;
+        FolderControls();
+        Say("ProviderInfo",connected?
+            (provider=="Google Drive"?"Google Drive upload · Click the Drive icon in the Windows taskbar and check Sync activity. Wait for “Everything is up to date.”":
+            "Cloud upload · Check your sync app in the Windows taskbar for upload completion.")+
+            " Vault checks the folder every five minutes, including in the tray.":
+            "First PC? Choose a new, empty private folder in Google Drive, OneDrive or Dropbox. On another PC, wait for Vault2-beta.id in that same folder.");
+        Say("LastSuccess",!connected?"":Value(cloud,"last_success_ts")==null?"No successful folder sync recorded yet.":
+            "Last successful folder sync on this PC   ·   "+When(cloud,"last_success_ts"));
+        if(folderRunning)return;
+        var bar=Get<ProgressBar>("FolderBar");
+        bar.Visibility=Visibility.Collapsed;
+        Say("FolderCounts","");
+        Say("SyncInfo","");
+        if(!connected){
+            Say("FolderStage","Your chats are saved locally");
+            Say("FolderCounts","Choose a folder to combine histories across PCs. Your existing chats stay here.");
+            return;
+        }
+        var report=Value(cloud,"last_report") as Row;
+        if(!On(cloud,"reachable")){
+            Say("FolderStage","Sync folder unavailable");
+            Say("FolderCounts","Reconnect the original folder. Vault will retry automatically.");
+        }else if(Convert.ToInt64(cloud["unpushed_messages"])>0 || Convert.ToInt64(cloud["pending_remote_bundles"])>0 || On(cloud,"ai_cleanup_pending")){
+            Say("FolderStage","Changes pending");
+            Say("FolderCounts",CountText(cloud["unpushed_messages"],"message")+" to copy   ·   "+CountText(cloud["pending_remote_bundles"],"incoming bundle")+" to check");
+        }else if(report==null)Say("FolderStage","Ready to check the folder");
+        else if(Convert.ToInt64(report["messages_deferred"])>0 || Convert.ToInt64(report["bundles_pending"])>0 || On(report,"ai_cleanup_pending")){
+            Say("FolderStage","Last sync incomplete · Check again");
+        }else{
+            Say("FolderStage","Local folder sync finished   ·   100%");
+            Say("FolderCounts","Elapsed "+Duration(report["elapsed"])+"   ·   Check your cloud app for upload status.");
+        }
+        if(report!=null)ShowTransfer(report);
+    }
+    string TransferText(Row report){
+        if(report==null)return "";
+        return String.Format("Last transfer on this PC  {0}   ·   {1:N0} messages and {2:N0} files sent   ·   {3:N0} messages and {4:N0} files received",
+            When(report,"synced_at"),report["messages_pushed"],report["media_pushed"],report["messages_pulled"],report["media_pulled"]);
+    }
+    void ShowTransfer(Row report){
+        bool changed=new[]{"messages_pushed","messages_pulled","media_pushed","media_pulled"}.Any(key=>Convert.ToInt64(report[key])>0);
+        if(changed)lastTransfer=TransferText(report);
+        string info=lastTransfer;
+        if(Convert.ToInt64(report["messages_deferred"])>0)
+            info+="\n"+CountText(report["messages_deferred"],"message")+" held for missing or locked attachments.";
+        if(Convert.ToInt64(report["bundles_pending"])>0)
+            info+="\n"+CountText(report["bundles_pending"],"incoming bundle")+" incomplete. Vault will retry.";
+        if(On(report,"ai_cleanup_pending"))info+="\nArchive cleanup pending. Earlier shared copies may still be readable.";
+        Say("SyncInfo",info);
+    }
+    async Task PollFolder(){
+        if(folderPolling || (!folderRunning && (tabs.SelectedIndex!=2 || !Window.IsVisible)))return;
+        folderPolling=true;
+        int current=pairing;
+        try{
+            var data=await Api("sync/progress");
+            if(current!=pairing)return;
+            string run=S(data,"run"), state=S(data,"state");
+            if(state=="idle"){
+                if(folderRunning){folderRunning=false;FolderControls();}
+                return;
+            }
+            if(state!="running" && lastRenderedRun==run)return;
+            folderRunning=state=="running";
+            FolderControls();
+            var bar=Get<ProgressBar>("FolderBar");
+            string elapsed=Duration(data["elapsed"]);
+            if(folderRunning){
+                long total=Convert.ToInt64(data["total"]),done=Convert.ToInt64(data["done"]);
+                bar.Visibility=total>0?Visibility.Visible:Visibility.Collapsed;
+                string step=S(data,"stage");
+                string counts="Elapsed "+elapsed;
+                if(total>0){
+                    bar.Value=100.0*done/total;
+                    step+="   ·   "+Math.Floor(bar.Value)+"% of this step";
+                    counts=String.Format("{0:N0} of {1:N0} processed   ·   {2:N0} left   ·   ",done,total,total-done)+counts;
+                }
+                Say("FolderStage",step);
+                Say("FolderCounts",counts);
+                Say("SyncInfo",S(data,"stage").Contains("outgoing originals")?
+                    "Vault checks attachments before writing the messages. You can leave it running in the tray.":
+                    "You can use Chats or close the window to keep syncing in the tray.");
+                return;
+            }
+            lastRenderedRun=run;
+            bar.Visibility=Visibility.Collapsed;
+            if(state=="failed"){
+                Say("FolderStage","Folder sync interrupted");
+                Say("FolderCounts","Check the folder and your sync app. Vault will retry automatically.");
+                Say("SyncInfo","");
+                return;
+            }
+            var report=(Row)data["report"];
+            ShowTransfer(report);
+            bool complete=state=="complete";
+            Say("FolderStage",complete?"Local folder sync finished   ·   100%":"Some changes still pending");
+            Say("FolderCounts","Elapsed "+elapsed+(complete?"   ·   Check your cloud app for upload status.":"   ·   Vault will retry automatically."));
+            if(complete)Say("Mode",Provider(Get<TextBlock>("Shared").Text)+" folder");
+            if(complete)Say("LastSuccess","Last successful folder sync on this PC   ·   "+When(report,"synced_at"));
+        }catch(Exception){
+            Say("FolderCounts","Waiting for a progress update from Vault…");
+        }finally{folderPolling=false;}
+    }
+    void ReviewPrivacy(){
+        var panel=Get<Expander>("PrivacyPanel");
+        panel.IsExpanded=true;
+        panel.UpdateLayout();
+        panel.BringIntoView();
+        Flag("All").Focus();
+    }
+    bool ConfirmFolder(string path, Row reply){
+        string provider=Provider(path);
+        string title=provider=="Cloud"?"Sync with this folder":"Sync with "+provider;
+        var panel=new StackPanel {Margin=new Thickness(22)};
+        var dialog=new Window {Owner=Window, Title=title, Width=530, SizeToContent=SizeToContent.Height,
+            MaxHeight=SystemParameters.WorkArea.Height-25, WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Content=new ScrollViewer {Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto},
+            Background=Brushes.White, Foreground=Window.Foreground, FontSize=14};
+        panel.Children.Add(new TextBlock {Text=title,FontSize=21,FontWeight=FontWeights.SemiBold});
+        var filter=(Row)reply["sync_filter"];
+        foreach(string line in new[]{
+            path, Outgoing(reply),
+            S(filter,"mode")=="all"?"Share all current and future chats.":"Share selected chats and matching names only.",
+            "Your chats and media stay on this PC. Vault adds new messages from other PCs, keeps conflicting versions separately and does not mirror deletions.",
+            "Sync starts now and repeats every five minutes. Your cloud app handles the upload.",
+            "Keep this folder private. Anyone with access can read messages, available originals and extracted text. This PC can receive all shared chats."
+        })panel.Children.Add(new TextBlock{Text=line,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,12,0,0)});
+        var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,16,0,0)};
+        var cancel=new Button{Content="Cancel",IsCancel=true,Style=B("Unshare").Style};
+        var start=new Button{Content="Start sync",Style=B("Share").Style};
+        start.Click+=(s,e)=>dialog.DialogResult=true;
+        actions.Children.Add(cancel);
+        actions.Children.Add(start);
+        panel.Children.Add(actions);
+        return dialog.ShowDialog()==true;
+    }
     async Task Share(bool disconnect){
-        CheckScope();
-        string folder=disconnect?"":Choose();
-        if(folder==null || !Confirm(disconnect?"Disconnect shared sync? Existing copies remain.":"Connect to "+folder+"?\n\nAutomatic two-way sync starts immediately and continues in the tray. This shares "+(S(scope,"mode")=="all"?"all current and future chats":Arr(scope,"effective_chat_ids").Length+" selected chats and future name matches")+" and available originals. All incoming chats may be received. Anyone with folder access can read the data."))return;
-        await Api("sync/config",new {expected_filter=scope,sync_folder=folder,storage_v2=true});
-        ++pairing;
-        SyncLabel("");
-        await Archive();
-        if(!disconnect)await AutoSync();
+        Say("FolderWarning","");
+        try{
+            try{CheckScope();}
+            catch(Exception){
+                ReviewPrivacy();
+                throw new Exception("Save your privacy settings or reload the saved selection before connecting.");
+            }
+            string folder=disconnect?"":Choose();
+            if(folder==null)return;
+            var reviewed=scope;
+            if(disconnect){
+                if(!Confirm("Stop syncing this PC? Your local history and copies already in the shared folder will remain."))return;
+            }else{
+                var reply=await Api("sync/status");
+                CheckScope();
+                if(scope!=reviewed)throw new Exception("The selection changed. Review it before connecting.");
+                if(!ConfirmFolder(folder,reply))return;
+            }
+            await Api("sync/config",new {expected_filter=reviewed,sync_folder=folder,storage_v2=true});
+            ++pairing;
+            folderRunning=false;
+            lastRenderedRun="";
+            SyncLabel("");
+            await Archive();
+            if(!disconnect)await AutoSync();
+        }catch(Exception ex){
+            Say("FolderWarning",ex.Message);
+            MessageBox.Show(Window,ex.Message,"Cloud sync",MessageBoxButton.OK,MessageBoxImage.Information);
+        }
+    }
+    async Task OpenStorageFolder(string target){
+        var result=await Api("system/open-folder",new {target=target});
+        if(!On(result,"opened"))Say("FolderWarning","Open this path in File Explorer  "+S(result,"path"));
     }
     void BindArchive(){
-        Click("Reload",Archive);
+        Click("Reload",async()=>{await Archive();Say("FolderWarning","");});
         Click("Conflicts",ReviewConflicts);
         Click("Share",()=>Share(false));
         Click("Unshare",()=>Share(true));
+        Click("OpenLocal",()=>OpenStorageFolder("data_dir"));
+        Click("OpenShared",()=>OpenStorageFolder("cloud_sync_dir"));
+        Click("ReviewScope",()=>{ReviewPrivacy();return Task.FromResult(0);});
         Click("SyncNow",async()=>{
-            CheckScope();
-            if(!Confirm("Sync all chats and media in your saved selection with "+Get<TextBlock>("Shared").Text+"?"))return;
-            Say("Status","Syncing...");
-            var result=await Api("sync/now",new {expected_filter=scope});
-            await LoadChats();
-            if(chat!=null)await Page("latest");
-            await Archive();
-            var report=(Row)result["report"];
-            Say("SyncInfo",String.Format("{0} messages received   ·   {1} sent   ·   {2} incoming bundles pending   ·   {3} messages deferred",report["messages_pulled"],report["messages_pushed"],report["bundles_pending"],report["messages_deferred"])); Say("Status",S(result,"ai_archive_warning")!=""?S(result,"ai_archive_warning"):"Local sync pass finished. Check the cloud client for upload status.");
+            if(manualSync || autoRunning || folderRunning)return;
+            Say("FolderWarning","");
+            try{
+                CheckScope();
+                manualSync=true;
+                FolderControls();
+                Say("FolderStage","Checking the sync folder…");
+                Say("FolderCounts","");
+                var result=await Api("sync/now",new {expected_filter=scope});
+                await LoadChats();
+                if(chat!=null)await Page("latest");
+                await Archive(true);
+                Say("FolderWarning",S(result,"ai_archive_warning"));
+            }catch(Exception ex){
+                Say("FolderWarning",ex.Message);
+                Say("FolderStage","Sync needs attention");
+            }finally{
+                manualSync=false;
+                FolderControls();
+                nextSync=DateTime.UtcNow.AddMinutes(5);
+            }
         });
         Flag("Index").Click+=async(s,e)=>await Run(async()=>{
             try{
@@ -780,6 +1203,9 @@ internal sealed class Desktop {
             if(!Confirm((Yes("All")?"Include all current and future chats":"Use "+ids.Length+" selected chats and name patterns")+" for future sync and exports? Existing copies may still contain older files."))return;
             var result=await Api("sync/filter",new {mode=Yes("All")?"all":"selected",allowed_chat_ids=ids,name_patterns=Box("Patterns").Text});
             await Archive();
+            Say("FolderWarning","");
+            nextSync=DateTime.UtcNow;
+            Get<TextBlock>("Mode").BringIntoView();
             Say("Status","Privacy settings saved. "+S(result,"sync_ai_warning"));
         });
         Click("Voice",()=>ProcessFiles("voice"));

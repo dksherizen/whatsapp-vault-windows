@@ -287,6 +287,7 @@ def test_relocated_media_requires_one_literal_match_and_scans_once(tmp_path: Pat
         assert report.media_added == 1
         assert db.get_media(hashlib.sha256(b"only copy").hexdigest())
         assert "2 attachment reference" in report.detail
+        assert report.to_dict()["media_unavailable"] == 2
     finally:
         db.close()
 

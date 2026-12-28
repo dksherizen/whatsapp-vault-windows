@@ -69,7 +69,12 @@ def test_auto_privacy_and_partial_delivery(peers):
     a.db.set_sync_filter(mode="selected", allowed_chat_ids=[cid], name_patterns=[])
     assert a.auto_sync()["report"]["messages_pushed"] == 100
     media = (folder / "media").rename(folder / "deferred")
-    assert b.auto_sync()["state"] == "pending"
+    pending = b.auto_sync()
+    assert pending["state"] == "pending"
+    assert pending["report"]["messages_pulled"] == 99
+    assert pending["report"]["bundles_pulled"] == 0
+    from whatsapp_vault.ai_archive import get_ai_archive_status
+    assert get_ai_archive_status(b.db, b.ai_archive_dir)["messages_indexed"] == 99
     shutil.copytree(media, folder / "media", dirs_exist_ok=True)
     assert b.auto_sync()["state"] == "checked"
     check(b.db, 100, 1)
@@ -111,3 +116,131 @@ def test_small_batch_transient_deferral(peers):
     assert len(attempts) == 2
     assert b.auto_sync()["report"]["media_pulled"] == 1
     check(b.db, 1, 1)
+
+
+def test_folder_progress_pending_success_and_offline(peers, monkeypatch):
+    from whatsapp_vault import cloud_sync
+
+    a, b, folder = peers
+    for app in (a, b):
+        connect_beta(app.db, str(folder))
+    seed(a.db, 0, 301, 4)
+    a.db.insert_message(chat_jid="excluded", timestamp=1, body="local")
+    cid = a.db.get_chat_by_jid("10001@s.whatsapp.net")["id"]
+    a.db.set_sync_filter(mode="selected", allowed_chat_ids=[cid])
+    assert a.db.beta_coverage()["originals"] == 4
+    assert a.db.beta_coverage()["messages"] == 301
+    snapshots = []
+    copy = cloud_sync._copy_verified_blob
+
+    def observe(*args, **kwargs):
+        snapshots.append(a.sync_snapshot())
+        return copy(*args, **kwargs)
+
+    monkeypatch.setattr(cloud_sync, "_copy_verified_blob", observe)
+    a.auto_sync()
+    assert [s["done"] for s in snapshots] == [0, 1, 2, 3]
+    assert all(s["state"] == "running" and s["elapsed"] >= 0 and s["total"] == 4 for s in snapshots)
+    assert a.sync_snapshot()["state"] == "complete"
+    assert a.sync_snapshot()["report"]["messages_pushed"] == 301
+    media = (folder / "media").rename(folder / "delayed")
+    b.auto_sync()
+    assert b.sync_snapshot()["state"] == "pending"
+    assert not cloud_sync.get_cloud_sync_status(b.db)["last_success_ts"]
+    shutil.copytree(media, folder / "media", dirs_exist_ok=True)
+    b.auto_sync()
+    result = cloud_sync.get_cloud_sync_status(b.db)
+    assert result["last_success_ts"] == result["last_report"]["synced_at"] > 0
+    assert b.sync_snapshot()["state"] == "complete"
+    folder.rename(folder.with_name("offline"))
+    with pytest.raises(ValueError):
+        b.auto_sync()
+    assert b.sync_snapshot()["state"] == "failed" and not folder.exists()
+    assert cloud_sync.get_cloud_sync_status(b.db)["last_success_ts"] == result["last_success_ts"]
+    connect_beta(b.db, "")
+    assert cloud_sync.get_cloud_sync_status(b.db)["last_success_ts"] is None
+
+
+def test_progress_while_writing_and_merging_preserves_bundle(peers):
+    from whatsapp_vault.cloud_sync import sync_with_shared_folder
+
+    a, b, folder = peers
+    for app in (a, b):
+        connect_beta(app.db, str(folder))
+    seed(a.db, 0, 1001, 0)
+    events = []
+    for app in (a, b):
+        sync_with_shared_folder(app.db, folder, progress=lambda *args: events.append(args))
+    for prefix in ("Writing messages", "Merging incoming"):
+        steps = [(done, total) for stage, done, total in events if stage.startswith(prefix)]
+        assert steps[0] == (0, 1001) and steps[-1] == (1001, 1001)
+        assert (500, 1001) in steps and steps == sorted(steps)
+    check(b.db, 1001, 0)
+
+
+def test_live_status_during_manual_sync_and_after_import(peers, monkeypatch):
+    import json
+    import threading
+    from contextlib import closing
+    from http.client import HTTPConnection
+    from whatsapp_vault import cloud_sync
+    from whatsapp_vault.server import VaultHTTPServer
+
+    a, _, folder = peers
+    connect_beta(a.db, str(folder))
+    seed(a.db, 0, 150, 2)
+    started, release = threading.Event(), threading.Event()
+    original = cloud_sync._copy_verified_blob
+
+    def delayed(*args, **kwargs):
+        started.set()
+        assert release.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cloud_sync, "_copy_verified_blob", delayed)
+    with VaultHTTPServer(a) as srv:
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+
+        def request(route, body=None, token=a.token):
+            with closing(HTTPConnection("127.0.0.1", srv.bound_port, timeout=10)) as client:
+                client.request("GET" if body is None else "POST", "/api/sync/" + route, body,
+                               {"X-Vault-Token": token, "Content-Type": "application/json"})
+                response = client.getresponse()
+                return response.status, json.loads(response.read())
+
+        try:
+            assert request("progress", token="invalid")[0] == 401
+            with ThreadPoolExecutor(1) as pool:
+                future = pool.submit(request, "now", "{}")
+                try:
+                    assert started.wait(5)
+                    with a.db._lock:
+                        code, progress = request("progress")
+                    assert code == 200 and progress["state"] == "running"
+                    assert progress["done"] == 0 and progress["total"] == 2
+                    assert str(folder) not in str(progress)
+                finally:
+                    release.set()
+                assert future.result()[0] == 200
+            done = request("progress")[1]
+            assert done["state"] == "complete" and done["report"]["messages_pushed"] == 150
+            assert done["run"] == progress["run"]
+            seed(a.db, 150, 152, 0)
+            a._refresh_after_import()
+            second = request("progress")[1]
+            assert second["run"] != done["run"] and second["report"]["messages_pushed"] == 2
+            status = request("status")[1]["cloud_sync"]
+            assert status["local_messages"] == 152 and status["local_originals"] == 2
+            assert status["local_folder"] == str(a.db.db_path.parent)
+            assert status["last_success_ts"] == second["report"]["synced_at"]
+            assert a.auto_sync()["report"]["messages_pushed"] == 0
+            status = request("status")[1]["cloud_sync"]
+            assert status["last_report"]["messages_pushed"] == 0
+            assert status["last_transfer"]["messages_pushed"] == 2
+            assert request("config", '{"sync_folder":"","storage_v2":true}')[0] == 200
+            assert request("status")[1]["cloud_sync"]["last_transfer"] is None
+            assert request("progress")[1]["state"] == "idle"
+        finally:
+            srv.shutdown()
+            thread.join(5)

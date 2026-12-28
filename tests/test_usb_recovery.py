@@ -582,3 +582,60 @@ def test_session_list_cache_and_phone_waits(manager, tmp_path):
     log = manager.get_state()["diagnostic_log"]
     assert "during comparison: 3.00s" in log and "After index return: 7.00s" in log
     assert log.index("Index sent") < log.index("Index returned")
+
+
+def test_full_log_incremental_poll_and_new_session(manager):
+    for number in range(250):
+        manager._append_log_unlocked(f"event {number} " + "x" * 280)
+    first = manager.get_state()
+    assert len(first["logs"]) == 250
+    assert first["logs"][0].endswith("event 0 " + "x" * 280)
+    manager._append_log_unlocked("new entry")
+    delta = manager.get_state(first["log_session"], 250)
+    assert delta["log_from"] == 250 and len(delta["logs"]) == 1
+    assert first["logs"] + delta["logs"] == manager.get_state()["logs"]
+    assert manager.get_state(first["log_session"], 251)["logs"] == []
+    manager._state = usb.USBJobState(status="importing")
+    manager._import_progress(5, 23, 1)
+    new = manager.get_state(first["log_session"], 251)
+    assert new["log_from"] == 0 and len(new["logs"]) == 1
+    assert new["stage_label"] == "Importing messages" and new["percent"] == 21.7
+
+
+def test_fast_discovery_after_restart_and_interrupted_update(manager, monkeypatch):
+    folder = completed_mobile_backup(manager, "default", "PHONE")
+    other = completed_mobile_backup(manager, "OTHER", "OTHER")
+    usb._write_checkpoint(other.parent, "OTHER", b"incomplete")
+    reopened = usb.USBSyncManager(manager.db, manager.staging_root)
+    monkeypatch.setattr(usb, "_scan_staging_disk", lambda *_: pytest.fail("unnecessary media scan"))
+    summary = {}
+    entry, = reopened.list_staged_backups(summary=summary)
+    assert entry["path"] == str(folder) and summary == {"incomplete": 1}
+    assert (other / "Manifest.db").read_bytes() == b"manifest"
+
+
+def test_ready_import_retry_keeps_log_and_never_restarts_usb(manager, phone, monkeypatch):
+    folder = completed_mobile_backup(manager, "default", phone.udid)
+    manager._state = usb.USBJobState(status="completed", phase="awaiting_password",
+                                    ready_path=str(folder), backup_saved=True)
+    manager._append_log_unlocked("Transfer saved")
+    first = manager.get_state()
+
+    def load(db, path, **kwargs):
+        assert path == folder
+        if kwargs["backup_password"] != "test-only":
+            raise ValueError("Check password")
+        return usb.ImportReport(source="ios_usb")
+
+    monkeypatch.setattr(usb, "import_itunes_backup_folder", load)
+    with pytest.raises(ValueError, match="Check password"):
+        manager.import_staged_backup(path=str(folder), backup_password="bad-test-input")
+    failed = manager.get_state()
+    assert failed["ready_path"] == str(folder) and failed["backup_saved"]
+    manager.import_staged_backup(path=failed["ready_path"], backup_password="test-only")
+    done = manager.get_state()
+    assert done["status"] == "completed" and not done["ready_path"]
+    assert done["log_session"] == first["log_session"]
+    assert done["logs"][0] == first["logs"][0] and len(done["logs"]) > len(failed["logs"])
+    assert "test-only" not in str(done) and "bad-test-input" not in str(done)
+    assert not phone.transfers and (folder / "Manifest.db").read_bytes() == b"manifest"

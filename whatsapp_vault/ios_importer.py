@@ -1477,6 +1477,7 @@ def import_chatstorage_sqlite(
             f" {report.media_unavailable} requested attachment reference(s) unavailable."
         )
     elif unresolved_media:
+        report.media_unavailable = unresolved_media
         report.detail += f" {unresolved_media} attachment reference(s) could not be resolved safely."
     if record_run:
         db.record_sync_run(

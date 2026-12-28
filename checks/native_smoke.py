@@ -21,6 +21,18 @@ def main():
         connect_beta(app.db, str(folder))
         peer = VaultDB(Path(temp) / "peer" / "vault.db")
         connect_beta(peer, str(folder))
+        # Simulate a completed, encrypted transfer awaiting user input.
+        from whatsapp_vault.usb_sync import USBJobState
+        import plistlib
+        saved = app.usb_manager.staging_root / "default" / "SAMPLE"
+        saved.mkdir(parents=True)
+        (saved / "Manifest.db").write_bytes(b"synthetic")
+        (saved / "Manifest.plist").write_bytes(plistlib.dumps({"IsEncrypted": True}))
+        app.usb_manager._state = USBJobState(
+            status="completed", phase="awaiting_password", percent=100, backup_saved=True,
+            message="Saved on this PC", ready_path=str(saved),
+            logs=[f"Synthetic event {i}" for i in range(201)],
+        )
         automatic = app.auto_sync
 
         def deliver_after_launch():

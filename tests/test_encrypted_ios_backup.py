@@ -402,6 +402,22 @@ def test_staged_usb_backup_api_discovery_and_one_click_import_without_usb(tmp_pa
         assert staged_list[0]["size_bytes"] > 0
         assert Path(staged_list[0]["path"]).resolve() == staged_dir.resolve()
 
+        st, _, raw = _http_req(f"{base}/api/usb/staged?summary=1", headers=auth)
+        assert st == 200
+        item, = json.loads(raw)["staged"]
+        assert item["encrypted"] and item["path"] == str(staged_dir.resolve())
+        for i in range(120):
+            app.usb_manager._append_log_unlocked(f"test event {i}")
+        st, _, raw = _http_req(f"{base}/api/usb/status", headers=auth)
+        first = json.loads(raw)
+        assert st == 200 and len(first["logs"]) == 120
+        app.usb_manager._append_log_unlocked("next event")
+        url = f"{base}/api/usb/status?log_session={first['log_session']}&log_from=120"
+        st, _, raw = _http_req(url, headers=auth)
+        delta = json.loads(raw)
+        assert st == 200 and delta["log_from"] == 120
+        assert len(delta["logs"]) == 1 and delta["logs"][0].endswith("next event")
+
         # 2. Path traversal outside staging_root is rejected
         st, _, raw = _http_req(
             f"{base}/api/usb/import-staged",

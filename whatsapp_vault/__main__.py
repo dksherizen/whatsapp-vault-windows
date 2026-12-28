@@ -86,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         open_browser=not args.no_browser,
     )
     app = VaultApp(cfg)
+    app.desktop_attached = bool(args.desktop_pid)
     app.updates.bind_desktop(args.desktop_pid)
     srv = VaultHTTPServer(app, host="127.0.0.1", port=cfg.port)
     _watch_desktop(srv, args.desktop_pid)

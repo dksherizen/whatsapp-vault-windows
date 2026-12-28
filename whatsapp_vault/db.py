@@ -734,6 +734,7 @@ class VaultDB:
             args = () if ids is None else (json.dumps(sorted(ids)),)
             row = self._conn.execute("""
                 SELECT count(*) AS messages, count(distinct m.chat_id) AS nonempty,
+                       count(distinct m.media_sha256) AS originals,
                        max(m.timestamp) AS cutoff,
                        count(CASE WHEN m.message_type IN ('image','photo','video','audio','voice','document','sticker')
                                   AND m.media_sha256 IS NULL THEN 1 END) AS unlinked,
@@ -984,12 +985,14 @@ class VaultDB:
             last_ts = 0.0
             preview = ""
         sql = (
-            "UPDATE chats SET message_count = ?1, last_message_ts = ?2, last_message_preview = ?3, updated_at = ?4 "
-            "WHERE id = ?5"
+            "UPDATE chats SET message_count = ?, last_message_ts = ?, last_message_preview = ?, updated_at = ? "
+            "WHERE id = ?"
         )
+        values = (cnt, last_ts, preview, time.time(), chat_id)
         if changed_only:
-            sql += " AND (message_count != ?1 OR last_message_ts != ?2 OR last_message_preview != ?3)"
-        self._conn.execute(sql, (cnt, last_ts, preview, time.time(), chat_id))
+            sql += " AND (message_count != ? OR last_message_ts != ? OR last_message_preview != ?)"
+            values += (cnt, last_ts, preview)
+        self._conn.execute(sql, values)
 
     # ── Queries & Search ──────────────────────────────────────────────────
 

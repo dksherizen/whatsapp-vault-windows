@@ -1,10 +1,29 @@
-# WhatsApp Vault 2.0.0 Windows test build
+# WhatsApp Vault 2.0.0 Preview 4 for Windows
 
 For a source checkout, run start-windows.bat with Python 3.12 installed. For a portable build, extract the whole ZIP to a fresh local folder. Start WhatsAppVaultBeta.exe. The python and whatsapp_vault directories must remain alongside the program. No installer is needed. This build has no in-app release checks or installation options.
 
 The separate local profile lives under %LOCALAPPDATA%\WhatsAppVault-Beta2. An empty list on first launch is expected. There is no automatic import of the installed vault. Closing hides the window. Use Quit Vault 2.0 Beta in the tray to exit.
 
-## Preview 3 automatic sync
+## Backup and import
+
+Wait for any running import to finish before switching versions. Quit the prior beta from its tray menu. Extract Preview 4 to a new folder. Do not move or replace the local profile. A paired profile resumes automatic sync on launch.
+
+- **USB progress** shows the current step. A transfer step at 100% can still be followed by iPhone confirmation, verification and import. During steps without a reliable total, Vault shows the activity instead of an estimate.
+- **Backup saved** means the transfer is on this PC. If needed, enter your encrypted backup password and choose **Import Ready Backup Now**. Check the source and outgoing privacy selection before confirming.
+- **Existing backup** lists completed transfers from this beta profile. The list refreshes when a transfer ends. Choose a saved entry and **Import all without USB**. For a chat-selection backup, use Preview and choose chats. An incomplete transfer stays unavailable.
+- **Import complete** shows message and media counts. Unmatched attachment references are counted separately. More than one reference can point to the same file. Choose **Open Chats** to inspect your history.
+- **Copy full log** copies all recorded events, even when you scroll up. **Jump to latest** resumes following new entries. **Save log** writes a new local text file. Save before quitting or starting a new job. Treat logs as private.
+
+## Storage and sync
+
+**On this PC** shows the local profile folder and total counts. Use **Open vault folder** to find vault.db and the media folder. Keep them together on this PC. The separate outgoing selection shows what may be sent. **Choose chats** opens the privacy controls.
+
+1. Choose **Set up cloud sync**, pick a private synced folder, review the destination and counts, then select **Start sync**. The same button becomes **Sync now** once connected. Vault starts automatically.
+2. Watch the current step on **Storage**. Percentages and remaining counts apply to that step. Elapsed time covers the whole folder check. Originals are verified before messages are published. A large first transfer can take time.
+3. **Local folder sync finished** means Vault finished the local exchange. **Last successful folder sync** excludes failed and incomplete attempts. Later checks with no new messages keep the previous transfer summary.
+4. Check **Google Drive for desktop → Sync activity** in the Windows taskbar to verify that uploads have finished. Vault cannot see Google’s upload queue. On a second PC, let Drive finish downloading, then check a few chats and attachments.
+
+## Automatic sync
 
 Quit the older beta from its tray menu, extract this ZIP to a new directory and open WhatsAppVaultBeta.exe on each PC. Existing beta profiles reuse their saved folder and outgoing selection. If you need to change those before the next automatic pass, do that in the earlier beta first.
 

@@ -37,29 +37,29 @@ def exercise(page, db, shared):
     shared_row = result.locator("div", has_text="Shared")
 
     local, mirror = run_update(page, db, "#ai-rebuild-btn", full=True)
-    assert local["messages_indexed"] == 724 and mirror["messages_indexed"] == 1
+    assert local["messages_indexed"] == 1 and mirror["messages_indexed"] == 1
     expect(result).to_contain_text("Full rebuild complete")
-    expect(local_row).to_contain_text("2 months rebuilt · 724 messages indexed")
+    expect(local_row).to_contain_text("1 month rebuilt · 1 message indexed")
     expect(shared_row).to_contain_text("1 month rebuilt · 1 message indexed")
     expect(result).not_to_contain_text("reused")
 
     local, mirror = run_update(page, db, "#ai-refresh-btn", pause=True)
-    assert local["months_reused"] == 2 and local["messages_reused"] == 724
+    assert local["months_reused"] == 1 and local["messages_reused"] == 1
     assert mirror["messages_reused"] == 1 and local["files_written"] == mirror["files_written"] == 0
-    expect(local_row).to_contain_text("2 of 2 months reused · 724 of 724 messages reused · 0 files written")
+    expect(local_row).to_contain_text("1 of 1 month reused · 1 of 1 message reused · 0 files written")
     expect(shared_row).to_contain_text("1 of 1 message reused")
     for width in (390, 920, 1280):
         page.set_viewport_size({"width": width, "height": 840})
         assert page.locator("#ai-live-card").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
 
-    # The excluded chat gained one month. Only the local archive should change.
+    # The excluded chat gained one month. Neither archive may include it.
     db.insert_message(chat_jid="team@g.us", chat_title="Design team", timestamp=1731628800,
                       sender_name="Dana", body="Local November project")
     page.click("[data-view=overview]")
     local, mirror = run_update(page, db, "#ov-refresh-ai")
-    assert local["months_reused"] == 2 and local["files_written"] > 0
+    assert local["months_reused"] == 1 and local["files_written"] == 0 and local["messages_indexed"] == 1
     assert mirror["messages_indexed"] == 1 and mirror["files_written"] == 0
-    expect(page.locator("#ov-ai-refresh-result")).to_contain_text("2 of 3 months reused · 724 of 725 messages reused")
+    expect(page.locator("#ov-ai-refresh-result")).to_contain_text("1 of 1 month reused · 1 of 1 message reused")
     assert not list((shared / "ai-archive").rglob("2024-11.*"))
 
     # A missing shared destination must not leave the earlier success visible.
@@ -98,8 +98,8 @@ def exercise(page, db, shared):
         })
     assert imported.value.ok, imported.value.text()
     report = imported.value.json()["hooks"]["ai_archive"]
-    assert report["messages_reused"] == 725
-    expect(page.locator("#upload-result")).to_contain_text("Local AI archive updated. 3 of 4 months reused")
+    assert report["messages_reused"] == 1 and report["messages_indexed"] == 1
+    expect(page.locator("#upload-result")).to_contain_text("Local AI archive updated. 1 of 1 month reused")
 
     # A rule change from a different window must require a fresh review.
     page.click("[data-view=exports]")

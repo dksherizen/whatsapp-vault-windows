@@ -3,7 +3,6 @@ from pathlib import Path
 import hashlib
 import sys
 import zipfile
-import time
 
 root=Path(__file__).resolve().parents[1]
 output=root.parent

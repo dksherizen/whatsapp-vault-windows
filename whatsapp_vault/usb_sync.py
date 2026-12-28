@@ -1429,6 +1429,7 @@ class USBJobState:
     finished_at: Optional[float] = None
     last_report: Optional[dict[str, Any]] = None
     logs: list[str] = field(default_factory=list)
+    log_session: str = field(default_factory=lambda: os.urandom(12).hex())
     milestones: dict[str, float] = field(default_factory=dict)
     directory_requests: int = 0
     list_hits: int = 0
@@ -1506,9 +1507,10 @@ class USBJobState:
             lines.append(f"+{max(0, int(now-start))}s  {_STAGES.get(self.phase, 'Stopped')}")
         return "\n".join(lines)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, log_from: int = 0) -> dict[str, Any]:
         return {
             "status": self.status,
+            "stage_label": _STAGES.get(self.phase, self.phase),
             "phase": self.phase,
             "percent": round(self.percent, 1),
             "kept_bytes": self.kept_bytes,
@@ -1531,7 +1533,9 @@ class USBJobState:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "last_report": self.last_report,
-            "logs": self.logs[-80:],
+            "logs": self.logs[log_from:],
+            "log_session": self.log_session,
+            "log_from": log_from,
             "diagnostic_log": self.diagnostic_log(),
             "directory_requests": self.directory_requests,
             "list_hits": self.list_hits,
@@ -1608,14 +1612,13 @@ class USBSyncManager:
         if not clean:
             return
         stamp = time.strftime("%H:%M:%S", time.localtime())
-        line = f"[{stamp}] {clean}"[:240]
-        self._state.logs.append(line)
-        if len(self._state.logs) > 80:
-            self._state.logs = self._state.logs[-80:]
+        self._state.logs.append(f"[{stamp}] {clean}")
 
-    def get_state(self) -> dict[str, Any]:
+    def get_state(self, log_session: str = "", log_from: int = 0) -> dict[str, Any]:
         with self._lock:
-            return self._state.to_dict()
+            if log_session != self._state.log_session or not 0 <= log_from <= len(self._state.logs):
+                log_from = 0
+            return self._state.to_dict(log_from)
 
     def is_pick_chats_path(self, path: str | Path) -> bool:
         """The same selection policy applies to all aliases of a staged pick source."""
@@ -1638,11 +1641,17 @@ class USBSyncManager:
             and _pick_payload(folder) is not None
         )
 
-    def list_staged_backups(self) -> list[dict[str, Any]]:
+    def list_staged_backups(self, *, summary: dict | None = None) -> list[dict[str, Any]]:
         """Scan staging_root for already-downloaded USB backups ready for direct import."""
         root = self.staging_root.resolve()
         if not root.is_dir():
             return []
+
+        # The native picker needs metadata only. Counting every file can stall
+        # discovery on a large media backup.
+        def skipped(reason):
+            if summary is not None:
+                summary[reason] = summary.get(reason, 0) + 1
 
         candidates: list[Path] = []
         seen: set[Path] = set()
@@ -1675,6 +1684,7 @@ class USBSyncManager:
             try:
                 children = sorted(root.iterdir())
             except OSError:
+                skipped("unreadable")
                 children = []
             for child in children:
                 if not child.is_dir():
@@ -1685,6 +1695,7 @@ class USBSyncManager:
                 try:
                     grandchildren = sorted(child.iterdir())
                 except OSError:
+                    skipped("unreadable")
                     grandchildren = []
                 for grand in grandchildren:
                     if grand.is_dir() and _is_backup_root(grand):
@@ -1694,11 +1705,13 @@ class USBSyncManager:
         for bdir in candidates:
             udid, device_name = _read_backup_device_meta(bdir)
             if _staged_kind(bdir) == "none" or _interrupted(bdir, udid):
+                skipped("incomplete")
                 continue
             pick = self.is_pick_chats_path(bdir)
             if pick and not self._pick_ready(bdir, udid):
+                skipped("incomplete")
                 continue
-            file_count, size_bytes = _scan_staging_disk(bdir)
+            file_count, size_bytes = _scan_staging_disk(bdir) if summary is None else (None, None)
             encrypted = is_ios_backup_encrypted(bdir)
             mtimes: list[float] = []
             for marker in ("Manifest.db", "Manifest.plist", "ChatStorage.sqlite"):
@@ -1740,11 +1753,16 @@ class USBSyncManager:
         root = self.staging_root.resolve()
         with self._lock:
             self._check_idle()
+            previous = self._state
             self._manual_import = True
             self._state = USBJobState(
                 status="importing", phase="opening", staged_import=True, started_at=time.time(),
                 message="Opening the saved backup and reading its WhatsApp database…",
             )
+            if path and path == previous.ready_path:
+                self._state.logs = previous.logs
+                self._state.log_session = previous.log_session
+            self._append_log_unlocked(self._state.message)
         pw_in_memory = backup_password
         try:
             target_dir: Optional[Path] = None
@@ -1785,6 +1803,8 @@ class USBSyncManager:
                     raise ValueError("Select at least one chat before importing this backup.")
             with self._lock:
                 self._state.backup_saved = bool(src_path)
+                if src_path and not pick and include_jids is None:
+                    self._state.ready_path = str(src_path if kind == "itunes_backup" else src_path.parent)
                 self._state.pick_chats = pick
                 self._state.include_media = not text_only
             if kind == "itunes_backup" and src_path:
@@ -1842,6 +1862,7 @@ class USBSyncManager:
                 self._state.finished_at = time.time()
                 self._state.message = "Import stopped. Review the saved backup and the import details."
                 self._state.percent = 0
+                self._append_log_unlocked(self._state.message)
             raise
         finally:
             pw_in_memory = None
@@ -2404,7 +2425,7 @@ class USBSyncManager:
                         self._phase("waiting_device", "Waiting for the iPhone to send the first backup files…")
                     return
                 if clamped == 100:
-                    self._phase("finalizing", "File transfer reached 100%. Finishing the backup before import…")
+                    self._phase("finalizing", "Transfer step reached 100%. Waiting for iPhone confirmation…")
                     return
                 self._state.phase = "streaming"
                 self._state.percent = clamped
@@ -2929,6 +2950,7 @@ class USBSyncManager:
                 _write_checkpoint(target_dir, udid, b"media" if include_media else b"database")
                 with self._lock:
                     self._state.backup_saved = True
+                    self._state.ready_path = str(src_path if kind == "itunes_backup" else src_path.parent)
                     self._append_log_unlocked("USB backup 100% complete. Saved on this PC.")
                 if kind == "itunes_backup" and not pw_in_memory and is_ios_backup_encrypted(src_path):
                     with self._lock:
@@ -2970,6 +2992,7 @@ class USBSyncManager:
                 self._state.status = "completed"
                 self._state.phase = "completed"
                 self._state.percent = 100.0
+                self._state.ready_path = ""
                 if isinstance(self.last_import_hooks, dict):
                     summary = self.last_import_hooks.get("ai_archive")
                     if isinstance(summary, dict):

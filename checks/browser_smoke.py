@@ -364,7 +364,7 @@ def check_windows_usb(page):
 def check_backup_phases(page):
     job = dict(status="running", phase="comparing", percent=0, transfer_mode="incremental",
                message="Index sent.", activity_age=75, index_sent_at=page.evaluate("Date.now()/1000-75"),
-               logs=["private-path"] * 50, diagnostic_log="Vault safe timeline")
+               logs=["private-path"] * 150, diagnostic_log="Vault safe timeline")
     page.route("**/api/usb/status", lambda route: route.fulfill(json=job))
     page.click("[data-view=import]")
     step = page.locator("#usb-step")
@@ -385,6 +385,8 @@ def check_backup_phases(page):
     page.click("#usb-log-details summary")
     page.click("#usb-copy-log")
     assert page.evaluate("window.copiedBackup") == "Vault safe timeline"
+    page.click("#usb-copy-full")
+    assert page.evaluate("window.copiedBackup") == "\n".join(job["logs"])
     page.evaluate("() => { navigator.clipboard.writeText = async () => {throw new Error('denied')}; }")
     page.click("#usb-copy-log")
     expect(page.locator("#usb-copy-manual")).to_have_value("Vault safe timeline")
@@ -600,7 +602,7 @@ def check_archive_recovery(page, root):
     expect(page.locator("#ai-status-badge")).to_have_text("Incomplete")
     page.click("#ai-rebuild-btn")
     expect(page.locator("#ai-incomplete")).to_be_hidden()
-    expect(page.locator("#ai-counts")).to_contain_text("2 chats")
+    expect(page.locator("#ai-counts")).to_contain_text("723 messages · 1 chat")
 
 
 def check_zip(page, path):

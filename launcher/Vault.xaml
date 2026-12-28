@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Preview 3"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Preview 4"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0 Beta</TextBlock>
   </DockPanel>
@@ -74,9 +74,24 @@
      <PasswordBox Name="Password" Padding="9" MaxWidth="440" HorizontalAlignment="Left" Width="370"/>
      <CheckBox Name="Incremental" IsChecked="True" Content="Reuse the latest compatible backup when available"/>
      <WrapPanel><Button Name="Quick" Content="Quick Backup" Style="{StaticResource Primary}"/><Button Name="Full" Content="Media Backup"/><Button Name="Cancel" Content="Cancel transfer"/></WrapPanel>
-     <TextBlock Name="ProgressLabel" TextWrapping="Wrap" Margin="0,20,0,8"/>
+     <Border Name="ReadyPanel" Visibility="Collapsed" Background="#E3F5EE" Padding="12" CornerRadius="8" Margin="0,10">
+      <StackPanel>
+       <TextBlock Name="ReadyInfo" TextWrapping="Wrap" FontWeight="SemiBold"/>
+       <Button Name="ReadyImport" Content="Import Ready Backup Now" Style="{StaticResource Primary}" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+      </StackPanel>
+     </Border>
+     <TextBlock Name="Stage" FontSize="16" FontWeight="SemiBold" Margin="0,14,0,0"/>
+     <TextBlock Name="ProgressLabel" TextWrapping="Wrap" Margin="0,4,0,8"/>
+     <Button Name="ViewImported" Content="Open Chats" HorizontalAlignment="Left" Visibility="Collapsed"/>
      <ProgressBar Name="Progress" Height="6" Foreground="#00796B"/>
-     <TextBox Name="Logs" IsReadOnly="True" Height="152" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" Margin="0,12"/>
+     <WrapPanel Margin="0,10,0,0">
+      <Button Name="CopyLog" Content="Copy full log" IsEnabled="False"/>
+      <Button Name="SaveLog" Content="Save log…" IsEnabled="False"/>
+      <Button Name="LogEnd" Content="Jump to latest"/>
+      <TextBlock Name="LogInfo" VerticalAlignment="Center" Margin="8,0"/>
+     </WrapPanel>
+     <TextBlock TextWrapping="Wrap" Foreground="#56746F">This session only. Save before starting another backup. Check for private details before sharing.</TextBlock>
+     <TextBox Name="Logs" IsUndoEnabled="False" IsReadOnly="True" Height="152" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" Margin="0,12"/>
      <Expander Header="Automatic Quick Backup on USB connection" Margin="0,12">
       <StackPanel Margin="10">
        <TextBlock TextWrapping="Wrap">Vault keeps imported messages even after they disappear from the phone. Connect before they expire. Closing the window leaves Vault running in the tray.</TextBlock>
@@ -87,8 +102,9 @@
      <TextBlock Style="{StaticResource Heading}">Existing backup</TextBlock>
      <TextBlock TextWrapping="Wrap">Choose a folder, then preview or import. Choosing a folder does not import anything. For encrypted backups, enter the backup password above. Only automatic backup setup saves it.</TextBlock>
      <WrapPanel><Button Name="Local" Content="Choose backup folder"/><Button Name="Staged" Content="Find local Vault backups"/></WrapPanel>
+     <TextBlock Name="SourceInfo" Margin="0,6" TextWrapping="Wrap"/>
      <ComboBox Name="Sources" Padding="7"/>
-     <WrapPanel><Button Name="Import" Content="Import all without USB"/><Button Name="Preview" Content="Preview chats and attachments"/><Button Name="Pick" Content="Sync &amp; Pick Chats"/></WrapPanel>
+     <WrapPanel><Button Name="Import" IsEnabled="False" Content="Import all without USB"/><Button Name="Preview" IsEnabled="False" Content="Preview chats and attachments"/><Button Name="Pick" Content="Sync &amp; Pick Chats"/></WrapPanel>
      <StackPanel Name="Picker" Visibility="Collapsed">
       <TextBlock TextWrapping="Wrap">Choose chats for this import. Selected attachments are checked against the files already in Vault.</TextBlock>
       <WrapPanel><Button Name="SelectAll" Content="Select all"/><Button Name="Clear" Content="Clear"/></WrapPanel>
@@ -103,25 +119,55 @@
    </TabItem>
    <TabItem Header="Storage">
     <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="24,4" MaxWidth="880">
-     <TextBlock Style="{StaticResource Heading}">Where your chats are saved</TextBlock>
-     <TextBlock TextWrapping="Wrap">Your working copy stays on this PC. To combine histories across computers, choose the same synced folder on each PC.</TextBlock>
-     <Border CornerRadius="10" Background="#EDF7F4" Padding="18" Margin="0,16">
+     <TextBlock Style="{StaticResource Heading}">Storage and sync</TextBlock>
+     <Border Background="White" BorderBrush="#DCE9E6" BorderThickness="1" CornerRadius="10" Padding="16" Margin="0,8,0,12">
       <StackPanel>
-       <TextBlock Name="Mode" FontWeight="SemiBold" FontSize="18"/>
-       <TextBlock Name="Shared" TextWrapping="Wrap" Margin="0,6"/>
-       <TextBlock Name="Scope" TextWrapping="Wrap"/>
-       <WrapPanel Margin="0,10,0,0">
-        <Button Name="Share" Style="{StaticResource Primary}" Content="Set up cloud sync"/>
-        <Button Name="SyncNow" Style="{StaticResource Primary}" Content="Sync now"/>
-        <Button Name="Unshare" Content="Use local only"/>
-       </WrapPanel>
-       <TextBlock Name="SyncInfo" TextWrapping="Wrap" Margin="0,6"/>
-       <Button Name="Conflicts" HorizontalAlignment="Left" Visibility="Collapsed" Content="Review differing messages"/>
-       <TextBlock Name="Coverage" Foreground="#365650" TextWrapping="Wrap" Margin="0,4"/>
+       <DockPanel>
+        <Button DockPanel.Dock="Right" Name="OpenLocal" Content="Open vault folder"/>
+        <StackPanel VerticalAlignment="Center">
+         <TextBlock Text="On this PC" FontSize="17" FontWeight="SemiBold"/>
+         <TextBlock Name="LocalCounts" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+       </DockPanel>
+       <TextBlock Name="LocalPath" TextWrapping="Wrap" Margin="0,6,0,2" Foreground="#365650"/>
+       <TextBlock TextWrapping="Wrap" Foreground="#56746F">Keep vault.db and the media folder here. Sync sends separate copies.</TextBlock>
       </StackPanel>
      </Border>
-     <TextBlock TextWrapping="Wrap">On the first PC choose an empty folder in Google Drive, OneDrive or Dropbox. On other PCs wait for Vault2-beta.id to arrive before connecting. Sync does not replace a separate backup. Messages and originals are readable by anyone with access. Disconnecting leaves earlier copies in place.</TextBlock>
-     <Expander Header="Privacy   ·   Choose outgoing chats and AI access" Padding="10" Margin="0,20,0,4">
+     <Border Background="#EAF6F3" CornerRadius="10" Padding="16">
+      <StackPanel>
+       <DockPanel>
+        <WrapPanel DockPanel.Dock="Right">
+         <Button Name="Share" Style="{StaticResource Primary}" Content="Set up cloud sync" IsEnabled="False"/>
+         <Button Name="SyncNow" Style="{StaticResource Primary}" Content="Sync now" Visibility="Collapsed"/>
+         <Button Name="OpenShared" Content="Open sync folder" Visibility="Collapsed"/>
+        </WrapPanel>
+        <TextBlock Name="Mode" Text="Checking storage…" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="18"/>
+       </DockPanel>
+       <TextBlock Name="Shared" TextWrapping="Wrap" Foreground="#365650"/>
+       <TextBlock Name="Scope" FontWeight="SemiBold" Margin="0,8,0,2" TextWrapping="Wrap"/>
+       <TextBlock Name="ScopeDetail" TextWrapping="Wrap"/>
+       <Border Background="White" CornerRadius="7" Padding="12" Margin="0,12,0,6">
+        <StackPanel>
+         <TextBlock Name="FolderStage" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+         <ProgressBar Name="FolderBar" Visibility="Collapsed" Height="8" Margin="0,9,0,4" Foreground="#00796B"/>
+         <TextBlock Name="FolderCounts" TextWrapping="Wrap" Margin="0,4,0,0"/>
+         <TextBlock Name="SyncInfo" TextWrapping="Wrap" Margin="0,4,0,0"/>
+         <TextBlock Name="LastSuccess" Foreground="#365650" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+       </Border>
+       <TextBlock Name="ProviderInfo" TextWrapping="Wrap" Margin="0,5,0,2"/>
+       <TextBlock Name="FolderWarning" Foreground="#94450E" TextWrapping="Wrap" FontWeight="SemiBold"/>
+       <WrapPanel Margin="0,6,0,0">
+        <Button Name="ReviewScope" Content="Choose chats"/>
+        <Button Name="Conflicts" Visibility="Collapsed" Content="Review differing messages"/>
+        <Button Name="Unshare" Visibility="Collapsed" Content="Use local only"/>
+       </WrapPanel>
+      </StackPanel>
+     </Border>
+     <Expander Header="Import and attachment details" Padding="10" Margin="0,12,0,0">
+      <TextBlock Name="Coverage" Foreground="#365650" TextWrapping="Wrap" Margin="0,4"/>
+     </Expander>
+     <Expander Name="PrivacyPanel" Header="Privacy   ·   Choose outgoing chats and AI access" Padding="10" Margin="0,8,0,4">
       <StackPanel>
        <TextBlock TextWrapping="Wrap">This limits new outgoing data. All incoming chats in the shared folder can be received. Previously shared copies remain available.</TextBlock>
        <CheckBox Name="All" Content="Include all current and future chats"/>

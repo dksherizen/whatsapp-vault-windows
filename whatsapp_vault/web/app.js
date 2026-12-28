@@ -1403,7 +1403,8 @@
     usbDiagnosticLog = st.diagnostic_log || "";
     $("usb-copy-log").classList.toggle("hidden", !usbDiagnosticLog);
     const logs = Array.isArray(st.logs) ? st.logs : [];
-    const jobKey = String(st.started_at || (st.status === "idle" ? "idle" : "active"));
+    $("usb-copy-full").classList.toggle("hidden", !logs.length);
+    const jobKey = String(st.log_session || st.started_at || (st.status === "idle" ? "idle" : "active"));
     const newJob = logDetails.dataset.job !== jobKey;
     if (newJob) {
       logDetails.dataset.job = jobKey;
@@ -1418,8 +1419,8 @@
       const top = logEl.scrollTop;
       logEl.textContent = logText;
       logEl.scrollTop = follow ? logEl.scrollHeight : top;
-      $("usb-log-hint").textContent = logs.length ? (logs.length === 80 ? "Latest 80 events" :
-        logs.length + (logs.length === 1 ? " event" : " events")) : "";
+      $("usb-log-hint").textContent = logs.length ?
+        logs.length + (logs.length === 1 ? " event" : " events") : "";
     }
 
     protectedRefresh = running && st.pick_chats && st.protected_backup;
@@ -3368,8 +3369,8 @@
     });
 
     // Global 1-click Open Folder & Copy Path buttons
-    $("usb-copy-log").addEventListener("click", async (event) => {
-      const text = usbDiagnosticLog;
+    async function copyBackupLog(event) {
+      const text = event.currentTarget.id === "usb-copy-full" ? $("usb-live-log").textContent : usbDiagnosticLog;
       const manual = $("usb-copy-manual");
       manual.classList.add("hidden");
       if (text && !await copyTextWithFeedback(text, event.currentTarget)) {
@@ -3377,7 +3378,9 @@
         manual.classList.remove("hidden");
         manual.select();
       }
-    });
+    }
+    $("usb-copy-log").addEventListener("click", copyBackupLog);
+    $("usb-copy-full").addEventListener("click", copyBackupLog);
     document.querySelectorAll("[data-open-folder]").forEach((b) => {
       b.addEventListener("click", () => openVaultFolder(b.dataset.openFolder));
     });

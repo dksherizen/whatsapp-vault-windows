@@ -1,8 +1,18 @@
-# WhatsApp Vault for Windows · 2.0 Preview 3
+# WhatsApp Vault for Windows · 2.0 Preview 4
 
 Search iPhone WhatsApp history on Windows, save original attachments, and keep two local vaults in sync through a shared cloud folder. This beta uses a separate profile from the stable app.
 
-**[Download Preview 3 for Windows](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.3/Vault-2.0-beta-portable.zip)** · [Release notes and checksums](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/beta-2.0.0-preview.3) · [Test report](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.3/Beta-report.html) · [Stable version](https://github.com/dksherizen/whatsapp-vault-windows/tree/main)
+**[Download Preview 4 for Windows](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.4/Vault-2.0-beta-portable.zip)** · [Preview 4 release notes](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/beta-2.0.0-preview.4)
+
+Previous build · **[Download Preview 3 for Windows](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.3/Vault-2.0-beta-portable.zip)** · [Release notes and checksums](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/beta-2.0.0-preview.3) · [Test report](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.3/Beta-report.html) · [Stable version](https://github.com/dksherizen/whatsapp-vault-windows/tree/main)
+
+## Preview 4 changes
+
+**Storage** shows both folders, the saved outgoing selection, live step progress, elapsed time and the last successful folder sync. Check your cloud app for actual upload completion.
+
+On **Backup**, Vault now shows the current step and its percentage when available. When a transfer has finished but still needs a password, enter it and choose **Import Ready Backup Now**. To reuse a saved copy after restarting Vault, select it under **Existing backup** and choose **Import all without USB**. Only start Quick Backup or Media Backup to fetch changes from the iPhone.
+
+**Copy full log** and **Save log** include every recorded event in the current session. Review the text for private details before sharing. The beta uses the same local profile as Preview 3.
 
 ## Start here
 
@@ -22,7 +32,7 @@ Keep the shared folder private. The outgoing selection limits what you send. Any
 
 ## Test coverage and limits
 
-Four simulated vaults converged on 200,000 messages and 2,000 originals. The Windows test also received a new chat with the window hidden. Two physical PCs with independent cloud clients still need testing. Start with disposable data and keep independent backups.
+Four simulated vaults converged on 200,000 messages and 2,000 originals. The Preview 3 Windows test also received a new chat with the window hidden. Two physical PCs with independent cloud clients still need testing. Start with disposable data and keep independent backups.
 
 [Migration and storage guide](BETA.md) · [Desktop code](launcher/) · [Sync engine](whatsapp_vault/cloud_sync.py) · [Tests](tests/)
 
