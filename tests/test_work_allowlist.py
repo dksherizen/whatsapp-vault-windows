@@ -530,4 +530,6 @@ def test_version_txt_and_installer_packaging_files() -> None:
     assert "WhatsApp-Vault-Setup-" in nsi
     bundle_ps1 = (root / "build-bundle.ps1").read_text(encoding="utf-8")
     assert "embed-amd64.zip" in bundle_ps1
-    assert "WhatsAppVault-Windows-Portable.zip" in bundle_ps1
+    assert 'Join-Path $DistDir "WhatsAppVault-Beta2-Portable.zip"' in bundle_ps1
+    assert 'Join-Path $BundleDir "WhatsAppVaultBeta.exe"' in bundle_ps1
+    assert '!error "Private portable beta.' in nsi
