@@ -411,6 +411,9 @@ def test_staged_usb_backup_api_discovery_and_one_click_import_without_usb(tmp_pa
         st, _, raw = _http_req(f"{base}/api/usb/status", headers=auth)
         first = json.loads(raw)
         assert st == 200 and len(first["logs"]) == 120
+        assert first["storage"]["staging"] == str(app.config.usb_staging_dir)
+        assert first["storage"]["vault"] == str(app.config.data_dir)
+        assert first["storage"]["free_bytes"] > 0
         app.usb_manager._append_log_unlocked("next event")
         url = f"{base}/api/usb/status?log_session={first['log_session']}&log_from=120"
         st, _, raw = _http_req(url, headers=auth)

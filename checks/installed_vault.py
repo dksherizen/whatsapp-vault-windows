@@ -26,6 +26,9 @@ def main():
     for asset in ("index.html", "app.js", "styles.css", "icon.svg"):
         assert (package / "web" / asset).is_file()
 
+    from whatsapp_vault.voice_preview import voice_wav
+    import av
+    assert callable(voice_wav) and av.Codec("opus", "r").is_decoder
     # The picker must be able to filter before saving any backup payloads.
     from pymobiledevice3.services.mobilebackup2 import Mobilebackup2Service
 

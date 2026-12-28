@@ -69,9 +69,14 @@ def main():
         server = VaultHTTPServer(app)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
+            from checks.voice_sample import sample
+            voice = app.media_store.store_bytes(sample(), original_name="sample.opus", mime_type="audio/ogg")
+            app.db.register_media(voice)
             for n in range(320):
                 app.db.insert_message(chat_jid="123@s.whatsapp.net", chat_title="Sample",
-                                      timestamp=1700000000+n, from_me=n % 2 == 0, body=f"Sample message {n}")
+                                      timestamp=1700000000+n, from_me=n % 2 == 0, body=f"Sample message {n}",
+                                      message_type="voice" if n == 319 else "text",
+                                      media_sha256=voice.sha256 if n == 319 else None)
             app.db.refresh_all_chat_stats()
             with patch("whatsapp_vault.usb_sync.import_itunes_backup_folder", import_sample), patch.object(
                 app.usb_manager, "start_backup"

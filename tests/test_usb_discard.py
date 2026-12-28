@@ -18,7 +18,7 @@ def link(root, stubs):
         root_path=root, _dl_handlers={"DLMessageUploadFiles": None}, _discarded_files=set(),
         cleanup_discarded_files=lambda: None, post_file_receive=None,
         preserve_file=lambda path, source: source == "kept",
-        responses=[], disk_moves=[], progress=[], receipts=[], metrics=[],
+        saved=[], responses=[], disk_moves=[], progress=[], receipts=[], metrics=[],
     )
     dl.post_file_receive = lambda *pair: dl.receipts.append(pair)
 
@@ -66,7 +66,7 @@ def link(root, stubs):
     dl.status_response, dl.move_items = status, move
     dl.upload, dl.send = upload, send
     assert usb.attach_virtual_stubs_to_device_link(
-        dl, "PHONE", stubs, lambda *args: dl.progress.append(args), lambda *args: dl.metrics.append(args)
+        dl, "PHONE", stubs, lambda *args: dl.progress.append(args), lambda *args: dl.metrics.append(args), dl.saved.append
     )
     return dl
 
@@ -91,6 +91,7 @@ def test_full_then_incremental_mixed_files(tmp_path):
     dl.send("DLMessageMoveItems", {STAGE+"2": "PHONE/cc/"+C})
     assert dl.disk_moves == [STAGE+"1"]
     assert len(dl.receipts) == 6
+    assert dl.saved == [4]  # Only the closed, kept file. No skips or moves.
     assert ("memory_skips", 2) in dl.metrics
     assert dl.progress[-1][0] == "moving" and "Processed 3 " in dl.progress[-1][1]
     assert not (tmp_path / (FINAL+A)).exists()
@@ -154,6 +155,7 @@ def test_failed_upload_never_confirmed_or_indexed(tmp_path):
     assert not stubs and not dl.receipts
     with pytest.raises(OSError):
         dl.upload(("kept", STAGE+"1", b"partial"), end=11)
+    assert not dl.saved
     assert pending == {(STAGE+"1", "kept")} and not dl.receipts
     with pytest.raises(ValueError):
         dl.upload(("other", STAGE+"2", b"partial"), end=9)

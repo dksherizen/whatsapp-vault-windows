@@ -1,8 +1,16 @@
-# WhatsApp Vault 2.0.5 for Windows
+# WhatsApp Vault 2.0.6 for Windows
 
 For a source checkout, install Python 3.12 and the packages in requirements.txt, then run start-windows.bat. For a portable build, extract the whole ZIP to a fresh local folder. Start WhatsAppVault.exe. The python and whatsapp_vault directories must remain alongside the program. The installer adds a separate WhatsApp Vault 2.0 shortcut. This build has no in-app release checks or installation options.
 
 The separate local profile lives under %LOCALAPPDATA%\WhatsAppVault-Beta2. An empty list on first launch is expected. There is no automatic import of the installed vault. Closing hides the window. Use Quit Vault 2.0 in the tray to exit.
+
+## Listen to a voice note
+
+Select **Play voice** in Chats. Vault decodes supported Ogg/Opus notes locally in memory and shows elapsed time and duration. **Stop**, switching chats or hiding the window ends playback. **Save original** exports the unchanged file. Previews are limited to 30 minutes.
+
+## Backup space
+
+On Backup, check **USB backup** for the incoming files and **Imported chats and media** for the local working copy. The buttons open the USB backups directory and the vault. The bundled reader counts GB saved as each retained file finishes. The figure excludes skipped files and existing backup contents. An approximation mark indicates a fallback estimate. Free space is measured on the backup drive. Importing media and building the archive can use additional space. One GB is one billion bytes.
 
 ## Follow a backup from any tab
 

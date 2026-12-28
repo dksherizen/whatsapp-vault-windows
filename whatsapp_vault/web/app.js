@@ -1322,7 +1322,14 @@
       (pctVal > 0 && pctVal < 100 ? pctVal.toFixed(1) : Math.round(pctVal)) + "%";
     $("usb-progress-bar").style.width = busy ? "100%" : pctVal + "%";
     $("usb-progress-panel").querySelector(".progress-metrics").classList.toggle("hidden", !!st.staged_import);
-    $("usb-kept-mb").textContent = fmtBytes(st.kept_bytes || 0);
+    const gb = n => (n > 0 && n < 1e7 ? "<0.01" : (n / 1e9).toFixed(2)) + " GB";
+    $("usb-kept-mb").textContent = gb(st.kept_bytes || 0);
+    if (st.storage) {
+      const free = st.storage.free_bytes;
+      $("usb-storage").textContent = "USB backup · " + (st.backup_folder || st.storage.staging)
+        + " · " + (free == null ? "Free space unavailable" : gb(free) + " free")
+        + " · Imported chats and media · " + st.storage.vault;
+    }
     $("usb-kept-files").textContent = Number(st.kept_files || 0).toLocaleString();
     $("usb-discarded-files").textContent = Number(st.discarded_files || 0).toLocaleString();
 

@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.5"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.6"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0</TextBlock>
   </DockPanel>
@@ -51,13 +51,20 @@
        <Button Name="First" Content="First"/><Button Name="Latest" Content="Latest"/><Button Name="Export" Content="Export chat"/>
       </WrapPanel>
       <TextBlock Name="TitleLine" DockPanel.Dock="Top" FontWeight="SemiBold" FontSize="17" TextTrimming="CharacterEllipsis" Margin="4,2,0,12"/>
+      <DockPanel DockPanel.Dock="Top" Name="NowPlaying" Visibility="Collapsed" Background="#DEF2EE" Margin="0,0,0,5">
+       <Button DockPanel.Dock="Right" Name="StopNote" Content="Stop"/>
+       <TextBlock Name="NoteStatus" Margin="12,5" VerticalAlignment="Center" TextWrapping="Wrap"/>
+      </DockPanel>
       <ListBox Name="Thread" Background="#F1F6F4">
        <ListBox.ItemTemplate><DataTemplate>
         <Border CornerRadius="12" Background="{Binding Color}" HorizontalAlignment="{Binding Side}" Padding="13,9" Margin="10,4" MaxWidth="680">
          <StackPanel>
           <TextBlock Text="{Binding Byline}" Foreground="#217769" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
           <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" FontSize="15"><Run Text="{Binding Before, Mode=OneWay}"/><Run Text="{Binding Match, Mode=OneWay}" Background="#FFE28F" FontWeight="SemiBold"/><Run Text="{Binding After, Mode=OneWay}"/></TextBlock>
-          <Button Content="{Binding Attachment}" Visibility="{Binding HasFile}" HorizontalAlignment="Left"/>
+          <WrapPanel Visibility="{Binding HasFile}">
+           <Button Content="{Binding Attachment}"/>
+           <Button Content="Save original" Tag="save" Visibility="{Binding VoiceSave}"/>
+          </WrapPanel>
          </StackPanel>
         </Border>
        </DataTemplate></ListBox.ItemTemplate>
@@ -87,6 +94,19 @@
      <Button Name="UnlockLater" Visibility="Collapsed" HorizontalAlignment="Left" Content="Transfer now and unlock later"/>
      <CheckBox Name="Incremental" IsChecked="True" Content="Reuse the latest compatible backup when available"/>
      <WrapPanel><Button Name="Quick" Content="Quick Backup" Style="{StaticResource Primary}"/><Button Name="Full" Content="Media Backup"/><Button Name="Cancel" Content="Cancel transfer"/></WrapPanel>
+     <Border Background="#F0F6FA" CornerRadius="8" Padding="12,8" Margin="0,8,0,0">
+      <DockPanel>
+       <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0">
+        <Button Name="OpenBackupFiles" Content="Open USB backups"/>
+        <Button Name="OpenVaultFiles" Content="Open local vault"/>
+       </StackPanel>
+       <StackPanel VerticalAlignment="Center">
+        <TextBlock Name="BackupSpace" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock Name="BackupLocation" TextWrapping="Wrap" Margin="0,5,0,2"/>
+        <TextBlock Name="VaultLocation" TextWrapping="Wrap"/>
+       </StackPanel>
+      </DockPanel>
+     </Border>
      <Border Background="#EFF7F5" CornerRadius="8" Padding="12,9" Margin="0,10,0,4">
       <StackPanel>
        <TextBlock Name="AutoLabel" FontWeight="SemiBold" TextWrapping="Wrap" Text="Automatic backup on USB connection"/>

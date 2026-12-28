@@ -387,6 +387,7 @@ def attach_virtual_stubs_to_device_link(
     virtual_stubs: dict[str, dict[str, dict[str, Any]]],
     progress: Optional[Callable[[str, str, float], None]] = None,
     timing: Optional[Callable[[str, float], None]] = None,
+    on_saved: Optional[Callable[[int], None]] = None,
 ) -> bool:
     """Augment a pymobiledevice3 DeviceLink instance with zero-disk virtual manifest stubs.
 
@@ -401,7 +402,7 @@ def attach_virtual_stubs_to_device_link(
     listings = {}
     cached_entries = 0
     incoming = False
-    snapshot = enable_memory_discards(dl, device_udid, virtual_stubs, _resolve_dl_path, timing)
+    snapshot = enable_memory_discards(dl, device_udid, virtual_stubs, _resolve_dl_path, timing, on_saved)
 
     def invalidate():
         nonlocal cached_entries
@@ -1412,6 +1413,8 @@ class USBJobState:
     phase: str = "idle"
     percent: float = 0.0
     kept_bytes: int = 0
+    exact_bytes: bool = False
+    backup_folder: str = ""
     kept_files: int = 0
     discarded_files: int = 0
     udid: str = ""
@@ -1522,6 +1525,8 @@ class USBJobState:
             "phase": self.phase,
             "percent": round(self.percent, 1),
             "kept_bytes": self.kept_bytes,
+            "exact_bytes": self.exact_bytes,
+            "backup_folder": self.backup_folder,
             "kept_files": self.kept_files,
             "discarded_files": self.discarded_files,
             "udid": self.udid,
@@ -2120,6 +2125,7 @@ class USBSyncManager:
             self._state = USBJobState(
                 status="running",
                 phase="connecting",
+                backup_folder=str(target_dir),
                 percent=0.0,
                 udid=udid.strip(),
                 include_media=bool(include_media),
@@ -2206,7 +2212,7 @@ class USBSyncManager:
                     folder = refresh.candidate if refresh else _device_folder(target_dir, self._state.udid)
                 else:
                     folder = _device_folder(self._transfer_root or target_dir, self._state.udid)
-                if self._state.phase != "streaming":
+                if self._state.exact_bytes or self._state.phase != "streaming":
                     continue
                 # Once only excluded files are arriving, rescanning tens of thousands
                 # of unchanged WhatsApp files competes with the USB worker.
@@ -2222,7 +2228,7 @@ class USBSyncManager:
                 with self._lock:
                     if stop_event.is_set() or self._state.status != "running":
                         break
-                    if disk_bytes > self._state.kept_bytes:
+                    if not self._state.exact_bytes and disk_bytes > self._state.kept_bytes:
                         self._state.kept_bytes = disk_bytes
                         self._state.last_activity = time.time()
 
@@ -2349,6 +2355,7 @@ class USBSyncManager:
             if self._cancel_event.is_set():
                 raise asyncio.CancelledError()
             self._state.udid = device
+            self._state.backup_folder = str(folder)
             self._prior_status = _snapshot_status(folder)
             self._state.mode_confirmed = False
             self._state.transfer_mode = "full" if full else "incremental"
@@ -2460,6 +2467,12 @@ class USBSyncManager:
         last_logged_pct = -10.0
         memory_discards = False
 
+        def saved(written):
+            # Count a closed, successful USB file once. Ignore metadata estimates and moves.
+            with self._lock:
+                self._state.kept_bytes += written
+                self._state.last_activity = time.time()
+
         def counting_filter(backup_file: Any) -> bool:
             if self._cancel_event.is_set():
                 raise asyncio.CancelledError("USB backup cancelled by user.")
@@ -2486,7 +2499,7 @@ class USBSyncManager:
                 if keep:
                     self._state.kept_files += 1
                     size = int(getattr(backup_file, "size", 0) or getattr(backup_file, "file_size", 0) or 0)
-                    if size > 0:
+                    if size > 0 and not memory_discards:
                         self._state.kept_bytes += size
                     rel_hint = str(
                         getattr(backup_file, "relative_path", "")
@@ -2707,8 +2720,10 @@ class USBSyncManager:
                         async with orig_device_link(*dl_args, **dl_kwargs) as dl:
                             if actual_udid and selected_file_ids is None:
                                 memory_discards = attach_virtual_stubs_to_device_link(
-                                    dl, actual_udid, virtual_stubs, self._phase, self._usb_timing
+                                    dl, actual_udid, virtual_stubs, self._phase, self._usb_timing, saved
                                 )
+                                with self._lock:
+                                    self._state.exact_bytes = memory_discards
                             if pick:
                                 _track_pick_receipts(dl, pending)
                             if checkpoint_pending:

@@ -184,6 +184,14 @@ class VaultApp:
                                     elapsed=int(time.monotonic() - start), report=report.to_dict())
         return report
 
+    def backup_storage(self):
+        root = self.config.usb_staging_dir
+        try:
+            free = shutil.disk_usage(root).free
+        except OSError:
+            free = None
+        return dict(staging=str(root), vault=str(self.config.data_dir), free_bytes=free)
+
     def sync_snapshot(self):
         snapshot = self.folder_progress.copy()
         if snapshot["state"] == "running":
@@ -697,7 +705,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             # Media streaming: /media/<sha256>
             if path.startswith("/media/"):
                 sha = unquote(path[len("/media/"):]).strip()
-                self._serve_media(sha)
+                self._serve_media(sha, voice=qs.get("preview") == ["voice"])
                 return
 
             # REST API GET endpoints
@@ -785,7 +793,8 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 app = self.server.app
                 session = qs.get("log_session", [""])[0]
                 offset = int(qs.get("log_from", ["0"])[0])
-                self._send_json({**app.usb_manager.get_state(session, offset), "automation": app.usb_auto.status()})
+                self._send_json({**app.usb_manager.get_state(session, offset), "automation": app.usb_auto.status(),
+                                 "storage": app.backup_storage()})
                 return
             if path == "/api/usb/staged":
                 manager = self.server.app.usb_manager
@@ -1521,7 +1530,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         mime = STATIC_MIME.get(full.suffix.lower(), "application/octet-stream")
         self._send_bytes(full.read_bytes(), mime)
 
-    def _serve_media(self, sha256: str) -> None:
+    def _serve_media(self, sha256: str, *, voice: bool = False) -> None:
         if "/" in sha256 or "\\" in sha256 or ".." in sha256:
             self._send_json({"error": "Invalid media id"}, status=HTTPStatus.BAD_REQUEST)
             return
@@ -1532,6 +1541,16 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         blob = self.server.app.media_store.resolve_rel_path(rec["rel_path"])
         if not blob:
             self._send_json({"error": "Media blob missing"}, status=HTTPStatus.NOT_FOUND)
+            return
+        if voice:
+            from .voice_preview import voice_wav
+            try:
+                preview = voice_wav(blob)
+            except Exception:
+                self._send_json({"error": "Cannot preview this note. You can still save the original."},
+                                status=HTTPStatus.UNPROCESSABLE_ENTITY)
+                return
+            self._send_bytes(preview, "audio/wav")
             return
         mime = (rec["mime_type"] or "").split(";", 1)[0].strip().lower()
         # Only passive formats may be rendered under the vault's own origin.

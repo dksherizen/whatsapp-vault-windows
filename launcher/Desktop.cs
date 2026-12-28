@@ -40,6 +40,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         public string Match { get; set; }
         public string After { get; set; }
         public string Attachment { get; set; }
+        public Visibility VoiceSave { get; set; }
         public Visibility HasFile { get; set; }
         public HorizontalAlignment Side { get; set; }
         public string Color { get; set; }
@@ -131,6 +132,13 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         thread=Get<ListBox>("Thread");
         Window.SourceInitialized+=(s,e)=>{Window.WindowState=WindowState.Maximized;};
         Window.Closing+=(s,e)=>{e.Cancel=true;Window.Hide();};
+        Window.IsVisibleChanged+=(s,e)=>{if(!Window.IsVisible)StopNote();};
+        B("StopNote").Click+=(s,e)=>StopNote();
+        noteTimer.Tick+=(s,e)=>{
+            if(noteClock.Elapsed>=noteDuration){StopNote();return;}
+            Say("NoteStatus","Playing voice note   ·   "+Duration((int)noteClock.Elapsed.TotalSeconds)+" / "+
+                Duration(Math.Ceiling(noteDuration.TotalSeconds))+"   ·   "+noteByline);
+        };
         Window.Loaded+=async (s,e)=>{
             await Run(LoadChats);
             await AutoSync();
@@ -140,6 +148,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         chats.SelectionChanged+=async(s,e)=>{
             var row=chats.SelectedItem as Entry;
             if(row==null || changingSelection) return;
+            StopNote();
             chat=S(row.Data,"id");
             await Run(()=>Page("latest"));
         };
@@ -177,6 +186,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         BindArchive();
         tabs.SelectionChanged+=async(s,e)=>{
             if(e.Source!=tabs) return;
+            if(tabs.SelectedIndex!=0)StopNote();
             Say("Status","");
             if(tabs.SelectedIndex==1) await Run(UsbStatus);
             if(tabs.SelectedIndex==2) {
@@ -316,8 +326,9 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
                 after=WebUtility.HtmlDecode(html.Substring(end+7).Replace("<mark>","").Replace("</mark>",""));
             } else before=WebUtility.HtmlDecode(html);
         }
-        return new Entry { Data=r, Before=before, Match=match, After=after, Byline=(searching?S(r,"chat_title")+"   •   ":"")+(mine?"You":S(r,"sender_name"))+"    "+Date(r,"timestamp"),
-            Body=before+match+after, Attachment=(new[]{"jpg","jpeg","png","gif","bmp","mov","mp4","m4a","wav","mp3"}.Contains(S(r,"media_ext").ToLowerInvariant())?"View ":"Save ")+S(r,"message_type"),
+        bool note=IsNote(S(r,"media_ext").ToLowerInvariant());
+        return new Entry { VoiceSave=note?Visibility.Visible:Visibility.Collapsed, Data=r, Before=before, Match=match, After=after, Byline=(searching?S(r,"chat_title")+"   •   ":"")+(mine?"You":S(r,"sender_name"))+"    "+Date(r,"timestamp"),
+            Body=before+match+after, Attachment=note?"▶ Play voice":(new[]{"jpg","jpeg","png","gif","bmp","mov","mp4","m4a","wav","mp3"}.Contains(S(r,"media_ext").ToLowerInvariant())?"View ":"Save ")+S(r,"message_type"),
             HasFile=file?Visibility.Visible:Visibility.Collapsed, Color=mine?"#D9F5E7":"White",
             Side=mine?HorizontalAlignment.Right:HorizontalAlignment.Left };
     }
@@ -379,6 +390,48 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         }
         return null;
     }
+    static bool IsNote(string ext){return ext=="opus" || ext=="ogg" || ext=="oga" || ext=="ptt";}
+    readonly DispatcherTimer noteTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(250)};
+    readonly System.Diagnostics.Stopwatch noteClock=new System.Diagnostics.Stopwatch();
+    System.Media.SoundPlayer notePlayer;
+    TimeSpan noteDuration;
+    string noteByline="";
+    int noteGeneration;
+    void StopNote(){
+        ++noteGeneration;
+        noteTimer.Stop();
+        noteClock.Reset();
+        if(notePlayer!=null){
+            notePlayer.Stop();
+            notePlayer.Dispose();
+            notePlayer=null;
+        }
+        Get<DockPanel>("NowPlaying").Visibility=Visibility.Collapsed;
+    }
+    async Task PlayNote(string path,string byline){
+        StopNote();
+        int request=noteGeneration;
+        Get<DockPanel>("NowPlaying").Visibility=Visibility.Visible;
+        Say("NoteStatus","Opening voice note…");
+        try{
+            byte[] wav;
+            using(var c=Client())wav=await c.DownloadDataTaskAsync(new Uri(origin+path+"?preview=voice"));
+            if(request!=noteGeneration)return;
+            notePlayer=new System.Media.SoundPlayer(new MemoryStream(wav,false));
+            notePlayer.Load();
+            // The preview endpoint emits a PCM WAV with a 44-byte header.
+            noteDuration=TimeSpan.FromSeconds((wav.Length-44.0)/BitConverter.ToInt32(wav,28));
+            noteByline=byline;
+            notePlayer.Play();
+            noteClock.Restart();
+            noteTimer.Start();
+            Say("NoteStatus","Playing voice note   ·   "+byline);
+        }catch(Exception){
+            if(request!=noteGeneration)return;
+            StopNote();
+            Say("Status","Could not play this voice note. Check audio output or choose Save original. Preview supports up to 30 minutes.");
+        }
+    }
     async void Attachment(object sender,RoutedEventArgs e) {
         var button=e.OriginalSource as Button;
         var entry=button==null?null:button.DataContext as Entry;
@@ -387,6 +440,11 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             string hash=S(entry.Data,"media_sha256"), ext=S(entry.Data,"media_ext").ToLowerInvariant();
             if(!System.Text.RegularExpressions.Regex.IsMatch(hash,"^[0-9a-f]{64}$"))return;
             string path="/media/"+hash;
+            if(IsNote(ext)){
+                if((string)button.Tag=="save")await Save(path,"Attachment."+ext);
+                else await PlayNote(path,entry.Byline);
+                return;
+            }
             if(new[]{"jpg","jpeg","png","gif","bmp"}.Contains(ext) && Convert.ToInt64(Value(entry.Data,"media_size_bytes"))<32000000) {
                 var bitmap=await Task.Run(()=>{
                     using(var client=Client())
@@ -943,10 +1001,28 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         bar.Value=percent;
         bar.Visibility=percent>0?Visibility.Visible:Visibility.Collapsed;
     }
+    static string GB(object bytes){
+        double n=Convert.ToDouble(bytes);
+        return n>0 && n<10000000?"<0.01 GB":(n/1000000000.0).ToString("N2")+" GB";
+    }
+    void BackupStorage(Row data){
+        var storage=(Row)data["storage"];
+        string root=S(storage,"staging"), path=S(data,"backup_folder");
+        if(On(data,"staged_import"))path=S(data,"ready_path");
+        string drive=Path.GetPathRoot(root).TrimEnd(Path.DirectorySeparatorChar);
+        object free=Value(storage,"free_bytes");
+        string saved=On(data,"staged_import")?"Saved backup on this PC":
+            (On(data,"exact_bytes")?"":"≈ ")+GB(data["kept_bytes"])+" saved this USB transfer";
+        if(S(data,"status")=="idle")saved="USB backup storage";
+        Say("BackupSpace",saved+"   ·   "+drive+"   "+(free==null?"Free space unavailable":GB(free)+" free"));
+        Say("BackupLocation","USB backup   "+(path==""?root:path));
+        Say("VaultLocation","Imported chats and media   "+S(storage,"vault"));
+    }
     async Task UsbStatus(){
         int request=++statusRequest;
         var data=await Api("usb/status?log_session="+logSession+"&log_from="+logCount);
         if(request!=statusRequest)return;
+        BackupStorage(data);
         var auto=(Row)data["automation"];
         savedPhone=S(auto,"udid");
         credentialsAvailable=On(auto,"available");
@@ -1391,6 +1467,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Click("Conflicts",ReviewConflicts);
         Click("Share",()=>Share(false));
         Click("Unshare",()=>Share(true));
+        Click("OpenBackupFiles",()=>OpenStorageFolder("usb_staging"));
+        Click("OpenVaultFiles",()=>OpenStorageFolder("data_dir"));
         Click("OpenLocal",()=>OpenStorageFolder("data_dir"));
         Click("OpenReadable",async()=>{
             CheckScope();

@@ -27,6 +27,12 @@ function Invoke-VaultButton($name) {
 }
 $thread=$win.FindName('Thread')
 Wait-View {$thread.Items.Count -eq 100 -and $thread.Items[99].Body -eq 'Sample message 319'}
+Wait-View {$thread.Items[99].Attachment.Contains("Play voice") -and $thread.Items[99].VoiceSave -eq 'Visible'}
+$notePath='/media/'+$thread.Items[99].Data['media_sha256']
+$playing=$type.GetMethod('PlayNote',$flags).Invoke($app,@($notePath,'Synthetic note'))
+Wait-View {$playing.IsCompleted -and $win.FindName('NoteStatus').Text.StartsWith('Playing voice note') -and $win.FindName('NowPlaying').IsVisible}
+Invoke-VaultButton StopNote
+Wait-View {!$win.FindName('NowPlaying').IsVisible}
 if ($env:WV_SYNTHETIC_RENDER) {
     $bitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new(1210,800,96,96,[Windows.Media.PixelFormats]::Pbgra32)
     $bitmap.Render($win.Content)
@@ -61,7 +67,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.5')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.6')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 Wait-View {$win.FindName('Stage').Text.Contains('100%') -and $win.FindName('ReadyPanel').IsVisible}
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedItem.Tag.udid -eq 'SAMPLE'}
@@ -104,6 +110,8 @@ $win.FindName('Tabs').SelectedIndex=1
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('PasswordHint').Text.Contains('press Enter')}
 Wait-View {$win.FindName('KeepPassword').IsVisible -and !$win.FindName('KeepPassword').IsChecked}
 Wait-View {$win.FindName('LegacyCsv').IsEnabled}
+Wait-View {$win.FindName('BackupSpace').Text.Contains('GB free') -and $win.FindName('BackupLocation').Text.Contains('usb_staging') -and $win.FindName('VaultLocation').Text.EndsWith('local')}
+Wait-View {$win.FindName('OpenBackupFiles').IsEnabled -and $win.FindName('OpenVaultFiles').IsEnabled}
 Wait-View {$win.FindName('PhoneActivity').Text.Contains('Import pending') -and $win.FindName('FolderActivity').Text.Contains('Folder sync complete')}
 $sample=[System.Collections.Generic.Dictionary[string,object]]::new()
 $sample['state']='running'

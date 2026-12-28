@@ -88,7 +88,7 @@ class Snapshot:
                 self.transfer(self.prefix + parent + "/" + name, target + "/" + name, copy=copy)
 
 
-def enable_memory_discards(dl, device, stubs, resolve, timing):
+def enable_memory_discards(dl, device, stubs, resolve, timing, on_saved=None):
     """Use the bundled driver's streaming reader. Older drivers keep their own handlers."""
     handlers = getattr(dl, "_dl_handlers", None)
     if (not device or not isinstance(handlers, dict) or "DLMessageUploadFiles" not in handlers
@@ -115,6 +115,7 @@ def enable_memory_discards(dl, device, stubs, resolve, timing):
                 dl._discarded_files.discard(Path(path))
                 with resolve(dl.root_path, path).open("wb") as output:
                     size, code = await dl._consume_file_transfer(size, code, output)
+                    written = output.tell()
             elif loc:
                 counter = _ByteCount()
                 size, code = await dl._consume_file_transfer(size, code, counter)
@@ -135,6 +136,8 @@ def enable_memory_discards(dl, device, stubs, resolve, timing):
                 continue
             if code != 0 or size:
                 raise ValueError("Unexpected USB file transfer status")
+            if keep and on_saved:
+                on_saved(written)
             if loc:
                 table, parent, name = loc
                 table.setdefault(parent, {})[name] = {"size": counter.size, "mtime": time.time()}
