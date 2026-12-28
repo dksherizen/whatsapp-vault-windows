@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Private beta   ·   Updates off"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Preview 2   ·   Updates off"/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0 Beta</TextBlock>
   </DockPanel>
   <TextBlock Name="Status" DockPanel.Dock="Bottom" Margin="10,10,10,0" TextWrapping="Wrap" Foreground="#45635D"/>
@@ -59,6 +59,13 @@
    </TabItem>
    <TabItem Header="Backup">
     <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="22">
+     <Border Name="PreviousPanel" Background="#EDF7F4" CornerRadius="10" Padding="14" Margin="0,0,0,14">
+      <StackPanel>
+       <TextBlock TextWrapping="Wrap">Already used Vault on this PC? Copy your saved chats and originals into this empty beta vault without connecting an iPhone. Your earlier vault stays separate.</TextBlock>
+       <Button Name="Previous" Content="Import from previous Vault" HorizontalAlignment="Left" Margin="0,10,0,0" Style="{StaticResource Primary}"/>
+       <TextBlock Name="PreviousInfo" TextWrapping="Wrap"/>
+      </StackPanel>
+     </Border>
      <TextBlock Style="{StaticResource Heading}">Back up your iPhone</TextBlock>
      <TextBlock TextWrapping="Wrap">Connect and unlock your iPhone. Quick Backup updates messages and keeps previously saved media. Media Backup may need a full transfer.</TextBlock>
      <DockPanel Margin="0,16,0,4"><Button Name="Detect" DockPanel.Dock="Right" Content="Detect iPhone"/><ComboBox Name="Phones" Margin="0,4,8,4" Padding="9"/></DockPanel>

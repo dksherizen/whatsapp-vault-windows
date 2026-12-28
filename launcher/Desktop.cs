@@ -181,6 +181,7 @@ internal sealed class Desktop {
             Data=r,Title=S(r,"title"),Preview=S(r,"last_message_preview").Replace("\n"," "),
             CountLabel=String.Format("{0:N0}",r["message_count"])
         }).ToList();
+        Get<Border>("PreviousPanel").Visibility=people.Count==0?Visibility.Visible:Visibility.Collapsed;
         Say("Status",CountText(people.Count,"chat")+"     "+CountText(people.Sum(x=>Convert.ToInt64(x.Data["message_count"])),"message")+"     •     Local vault");
         Filter();
         if(chat==null && chats.Items.Count>0) chats.SelectedIndex=0;
@@ -371,6 +372,15 @@ internal sealed class Desktop {
         await UsbStatus();
     }
     void BindBackup() {
+        Click("Previous",async()=>{
+            if(!Confirm("Copy all saved chats, messages and available original files from the previous Windows Vault on this PC?\n\nThis works only in an empty local beta. The old vault and backups stay in place. No cloud upload or phone connection will start."))return;
+            Say("PreviousInfo","Copying and verifying originals. Large vaults can take several minutes. Leave Vault open.");
+            try{
+                var result=await Api("import/previous-vault",new {confirm=true});
+                await Imported();
+                Say("Status",CountText(result["messages"],"message")+" and "+CountText(result["media"],"original")+" copied locally. Choose Storage to set up sync.");
+            }finally{Say("PreviousInfo","");}
+        });
         Click("Detect",async()=>{
             var devices=Get<ComboBox>("Phones");
             devices.Items.Clear();

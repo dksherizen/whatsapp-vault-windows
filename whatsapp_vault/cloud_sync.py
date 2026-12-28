@@ -12,6 +12,7 @@ Architecture:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
@@ -247,17 +248,37 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
     # local queue until their blobs are available, without blocking other chats.
     media_copied = 0
     ready_shas = set()
-    for media in payload["media"]:
-        sha = media["sha256"]
-        rel = media["rel_path"]
+    def copy_one(media):
+        sha, rel = media["sha256"], media["rel_path"]
         try:
             src = _media_path(db.media_store.root, sha, rel)
             dst = _media_path(remote_media_dir, sha, rel)
-            if _copy_verified_blob(src, dst, sha, outgoing=True):
-                media_copied += 1
+            return sha, _copy_verified_blob(src, dst, sha, outgoing=True)
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError, ValueError):
-            continue
-        ready_shas.add(sha)
+            return None, False
+
+    def collect(results):
+        nonlocal media_copied
+        for sha, copied in results:
+            if sha:
+                ready_shas.add(sha)
+                media_copied += int(copied)
+
+    if db.get_setting("sync_v2_id") and len(payload["media"]) >= 32:
+        with ThreadPoolExecutor(max_workers=6) as workers:
+            collect(workers.map(copy_one, payload["media"]))
+        # Retry any deferred items serially after concurrent directory creation.
+        collect(map(copy_one, (m for m in payload["media"] if m["sha256"] not in ready_shas)))
+    else:
+        collect(map(copy_one, payload["media"]))
+
+    # The initial beta bundle must also carry selected chats without messages.
+    if db.get_setting("sync_v2_id") and payload["messages"] and not db.get_applied_bundle_ids():
+        known = {item["jid"] for item in payload["chats"]}
+        for chat in db.list_chats(limit=None):
+            if (chat["jid"] not in known and not chat["message_count"]
+                    and (allowed_ids is None or chat["id"] in allowed_ids)):
+                payload["chats"].append({k: chat[k] for k in ("jid","title","is_group","pinned")})
 
     deferred = 0
     missing = {msg["media_sha256"] for msg in payload["messages"] if msg["media_sha256"]} - ready_shas

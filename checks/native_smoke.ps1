@@ -61,6 +61,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Preview 2')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 $win.FindName('Tabs').SelectedIndex=2
 Wait-View {$win.FindName('Selection').Items.Count -eq 1}

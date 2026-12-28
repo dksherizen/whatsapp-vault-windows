@@ -781,6 +781,16 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(app.updates.request(self._read_json_body()))
                 return
 
+            if path == "/api/import/previous-vault":
+                from .previous import import_previous, previous_root
+                body = self._read_json_body()
+                if body != {"confirm": True}:
+                    raise ValueError("Confirm the local Vault import first.")
+                with app.sync_lock, app.usb_manager.previous_import_session():
+                    report = import_previous(app.db, previous_root())
+                self._send_json(report)
+                return
+
             if path == "/api/import/apple-backups":
                 self._read_json_body()
                 self._send_json({"backups": discover_apple_backups()})

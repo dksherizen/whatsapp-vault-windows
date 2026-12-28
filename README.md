@@ -2,6 +2,12 @@
 
 **Beta branch for testing with disposable data.** This branch does not change the installed Windows app or publish an update. The beta will start with an empty local profile. Keep v1.12 and independent backups while evaluating.
 
+## Preview 2
+
+[Download the portable ZIP with Python included](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.2/Vault-2.0-beta-portable.zip). Extract everything to a fresh folder and open WhatsAppVaultBeta.exe. Quit any previous beta from its tray icon first. Both previews use the same local beta profile.
+
+**Backup → Import from previous Vault** copies an older local Windows Vault into an empty beta. To receive an existing beta sync folder on another PC, use **Storage → Set up cloud sync → Sync now** instead. See [the migration guide](BETA.md).
+
 ## Start on a second PC
 
 In a new directory, use PowerShell to get this branch.

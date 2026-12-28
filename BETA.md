@@ -4,6 +4,14 @@ For a source checkout, run start-windows.bat with Python 3.12 installed. For a p
 
 The separate local profile lives under %LOCALAPPDATA%\WhatsAppVault-Beta2. An empty list on first launch is expected. There is no automatic import of the installed vault. Closing hides the window. Use Quit Vault 2.0 Beta in the tray to exit.
 
+## Import from previous Vault
+
+On the original computer, open **Backup → Import from previous Vault** in an empty local beta. Wait for any previous backup to finish. The button copies the earlier Windows profile on this computer, including saved originals. It does not contact the phone. It reads a snapshot of the earlier database and verifies the originals. It leaves the original files and previous cloud settings alone.
+
+The import is one-time. A later backup made in the older application does not flow into the beta. Use Storage to check the outgoing selection before connecting a new cloud folder. Existing generated CSV archives are separate and are unsuitable for pairing. If a transfer is interrupted, identical copied originals can be reused on retry. The import refuses an occupied or paired destination.
+
+On a second PC, use **Storage → Set up cloud sync** and the same already-populated folder. Use **Sync now** after the desktop provider is current. The other PC does not need another import from the old app or the phone. When setting up a beta on a shared computer, remember the vault is a full readable copy available to that Windows user.
+
 ## Use only disposable test data
 
 1. Leave your regular Vault, phone backups and existing cloud folders alone. Use synthetic copies for evaluation.

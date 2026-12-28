@@ -1868,6 +1868,17 @@ class USBSyncManager:
             return device
 
     @contextmanager
+    def previous_import_session(self):
+        with self._lock:
+            self._check_idle()
+            self._manual_import = True
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._manual_import = False
+
+    @contextmanager
     def local_originals_session(self, path: str) -> Iterator[str]:
         """Keep the picker and any standard USB donor still while matching or importing."""
         from .picker_refresh import picker_lock
