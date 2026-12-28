@@ -1,4 +1,4 @@
-# WhatsApp Vault for Windows · 2.0 Preview 4
+# WhatsApp Vault for Windows · 2.0 release candidate
 
 Search iPhone WhatsApp history on Windows, save original attachments, and keep two local vaults in sync through a shared cloud folder. This beta uses a separate profile from the stable app.
 
@@ -6,9 +6,11 @@ Search iPhone WhatsApp history on Windows, save original attachments, and keep t
 
 Previous build · **[Download Preview 3 for Windows](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.3/Vault-2.0-beta-portable.zip)** · [Release notes and checksums](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/beta-2.0.0-preview.3) · [Test report](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.3/Beta-report.html) · [Stable version](https://github.com/dksherizen/whatsapp-vault-windows/tree/main)
 
-## Preview 4 changes
+## One folder for your Vault
 
-**Storage** shows both folders, the saved outgoing selection, live step progress, elapsed time and the last successful folder sync. Check your cloud app for actual upload completion.
+Choose **Storage → Choose folder**, pick an empty private folder and select **Save and continue**. Local folders work offline. To sync across PCs, pick the same shared folder on both. Vault writes original files to `media`, sync data to `bundles` and readable Markdown and CSV pages to `Chats/PC-…`. Each PC maintains its own pages for its selected chats.
+
+Existing pairings keep syncing as before. To add readable files, use **Change location** and select your current folder again. Changing to a different folder leaves the previous copy in place. The working database stays private on this PC.
 
 On **Backup**, Vault now shows the current step and its percentage when available. When a transfer has finished but still needs a password, enter it and choose **Import Ready Backup Now**. To reuse a saved copy after restarting Vault, select it under **Existing backup** and choose **Import all without USB**. Only start Quick Backup or Media Backup to fetch changes from the iPhone.
 
@@ -24,7 +26,7 @@ On **Backup**, Vault now shows the current step and its percentage when availabl
 
 | On the first PC | On the second PC |
 | --- | --- |
-| Review **Storage → Privacy**. Choose **Set up cloud sync** and select a new, empty folder in Google Drive for desktop, OneDrive or Dropbox. | Wait for the cloud client to deliver `Vault2-beta.id`. Choose **Storage → Set up cloud sync** and select that same folder. No new phone backup is needed. |
+| Review **Storage → Privacy**. Choose **Choose folder** and select a new, empty folder on a shared drive or in a synced folder. | Wait for the cloud client to deliver `Vault2-beta.id`. Choose **Storage → Choose folder** and select that same folder. No new phone backup is needed. |
 
 Both PCs send and receive changes on connection, at launch, after imports and every five minutes while running. Closing the window leaves Vault in the system tray. Quitting stops scheduled checks. **Sync now** runs an immediate pass. **Folder checked** confirms a local check. Your cloud provider may still be transferring files.
 

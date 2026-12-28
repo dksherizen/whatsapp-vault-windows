@@ -241,6 +241,16 @@ def test_live_status_during_manual_sync_and_after_import(peers, monkeypatch):
             assert request("config", '{"sync_folder":"","storage_v2":true}')[0] == 200
             assert request("status")[1]["cloud_sync"]["last_transfer"] is None
             assert request("progress")[1]["state"] == "idle"
+            other = folder.with_name("new-location")
+            other.mkdir()
+            params = dict(storage_v2=True, expected_filter=a.db.get_sync_filter(), sync_folder=str(other))
+            code, destination = request("config", json.dumps(dict(params, inspect=True)))
+            assert code == 200 and destination["identity"] == ""
+            assert not list(other.iterdir())
+            assert request("config", json.dumps(dict(params, destination=destination)))[0] == 200
+            assert request("auto", "{}")[1]["state"] == "checked"
+            assert next((other / "Chats").glob("*/INDEX.md")).is_file()
+            assert request("status")[1]["cloud_sync"]["readable"]
         finally:
             srv.shutdown()
             thread.join(5)

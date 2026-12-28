@@ -1259,8 +1259,15 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             if "sync_folder" in body:
                 new_folder = str(body.get("sync_folder") or "").strip()
                 if body.get("storage_v2") is True or app.db.get_setting("sync_v2_id"):
-                    from .cloud_sync import connect_beta
-                    connect_beta(app.db, new_folder)
+                    from .cloud_sync import connect_beta, inspect_destination
+                    if body.get("inspect") is True or "destination" in body:
+                        self._check_expected_filter(body, required=True, allow_empty=True)
+                        if body.get("inspect") is True:
+                            self._send_json(inspect_destination(app.db, new_folder))
+                            return
+                        if not new_folder or not isinstance(body["destination"], dict):
+                            raise ValueError("Review the destination before saving.")
+                    connect_beta(app.db, new_folder, reviewed=body.get("destination"))
                     app.folder_progress = {"state": "idle", "run": ""}
                     self._send_json({"cloud_sync": get_cloud_sync_status(app.db),
                                      "ai_archive": get_ai_archive_status(app.db, app.ai_archive_dir)})

@@ -1,4 +1,4 @@
-# WhatsApp Vault 2.0.0 Preview 4 for Windows
+# WhatsApp Vault 2.0 release candidate for Windows
 
 For a source checkout, run start-windows.bat with Python 3.12 installed. For a portable build, extract the whole ZIP to a fresh local folder. Start WhatsAppVaultBeta.exe. The python and whatsapp_vault directories must remain alongside the program. No installer is needed. This build has no in-app release checks or installation options.
 
@@ -6,7 +6,7 @@ The separate local profile lives under %LOCALAPPDATA%\WhatsAppVault-Beta2. An em
 
 ## Backup and import
 
-Wait for any running import to finish before switching versions. Quit the prior beta from its tray menu. Extract Preview 4 to a new folder. Do not move or replace the local profile. A paired profile resumes automatic sync on launch.
+Wait for any running import to finish before switching versions. Quit the prior beta from its tray menu. Extract the new ZIP to a new folder. Do not move or replace the local profile. A paired profile resumes automatic sync on launch.
 
 - **USB progress** shows the current step. A transfer step at 100% can still be followed by iPhone confirmation, verification and import. During steps without a reliable total, Vault shows the activity instead of an estimate.
 - **Backup saved** means the transfer is on this PC. If needed, enter your encrypted backup password and choose **Import Ready Backup Now**. Check the source and outgoing privacy selection before confirming.
@@ -16,11 +16,11 @@ Wait for any running import to finish before switching versions. Quit the prior 
 
 ## Storage and sync
 
-**On this PC** shows the local profile folder and total counts. Use **Open vault folder** to find vault.db and the media folder. Keep them together on this PC. The separate outgoing selection shows what may be sent. **Choose chats** opens the privacy controls.
+**Advanced** shows the local profile folder and total counts. Use **Open working copy** to find vault.db and the media folder. Keep them together on this PC. The separate outgoing selection shows what may be sent. **Privacy settings** opens the privacy controls.
 
-1. Choose **Set up cloud sync**, pick a private synced folder, review the destination and counts, then select **Start sync**. The same button becomes **Sync now** once connected. Vault starts automatically.
+1. Choose **Choose folder**, pick a private synced folder, review the destination and counts, then select **Save and continue**. Sync starts immediately. **Change location** leaves previous files intact. For a previously connected Vault, select the same folder again to enable readable files under `Chats/PC-…`. Pages are regenerated from this PC’s outgoing selection. Do not edit generated files. The folder is unencrypted.
 2. Watch the current step on **Storage**. Percentages and remaining counts apply to that step. Elapsed time covers the whole folder check. Originals are verified before messages are published. A large first transfer can take time.
-3. **Local folder sync finished** means Vault finished the local exchange. **Last successful folder sync** excludes failed and incomplete attempts. Later checks with no new messages keep the previous transfer summary.
+3. **Folder up to date** means Vault finished the local exchange. **Last successful folder sync** excludes failed and incomplete attempts. Later checks with no new messages keep the previous transfer summary.
 4. Check **Google Drive for desktop → Sync activity** in the Windows taskbar to verify that uploads have finished. Vault cannot see Google’s upload queue. On a second PC, let Drive finish downloading, then check a few chats and attachments.
 
 ## Automatic sync
@@ -37,7 +37,7 @@ On the original computer, open **Backup → Import from previous Vault** in an e
 
 The import is one-time. A later backup made in the older application does not flow into the beta. Use Storage to check the outgoing selection before connecting a new cloud folder. Existing generated CSV archives are separate and are unsuitable for pairing. If a transfer is interrupted, identical copied originals can be reused on retry. The import refuses an occupied or paired destination.
 
-On a second PC, use **Storage → Set up cloud sync** and the same already-populated folder. The first sync starts automatically. The other PC does not need another import from the old app or the phone. When setting up a beta on a shared computer, remember the vault is a full readable copy available to that Windows user.
+On a second PC, use **Storage → Choose folder** and the same already-populated folder. The first sync starts automatically. The other PC does not need another import from the old app or the phone. When setting up a beta on a shared computer, remember the vault is a full readable copy available to that Windows user.
 
 ## Use only disposable test data
 

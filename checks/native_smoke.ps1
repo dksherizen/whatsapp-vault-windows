@@ -61,7 +61,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Preview 4')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Release candidate')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 Wait-View {$win.FindName('Stage').Text.Contains('100%') -and $win.FindName('ReadyPanel').IsVisible}
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedIndex -eq 0}
@@ -73,7 +73,7 @@ $win.FindName('Tabs').SelectedIndex=2
 Wait-View {$win.FindName('Selection').Items.Count -eq 1}
 Wait-View {$win.FindName('LocalPath').Text.EndsWith('local') -and $win.FindName('Shared').Text.EndsWith('mirror')}
 Wait-View {$win.FindName('LocalCounts').Text.Contains('320 messages') -and $win.FindName('Scope').Text.Contains('320 messages')}
-Wait-View {$win.FindName('OpenShared').IsVisible -and $win.FindName('OpenLocal').IsVisible}
+Wait-View {$win.FindName('OpenShared').IsVisible -and $win.FindName('Share').Content -eq 'Change location'}
 Wait-View {$win.FindName('LastSuccess').Text.StartsWith('Last successful folder sync') -and $win.FindName('SyncInfo').Text.Contains('320 messages')}
 $type.GetMethod("CheckScope",$flags).Invoke($app,@())
 Wait-View {$win.FindName('Coverage').Text.Contains('320 messages') -and $win.WindowState -eq 'Maximized'}

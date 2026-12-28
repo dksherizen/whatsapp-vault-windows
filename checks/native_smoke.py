@@ -13,14 +13,14 @@ def main():
     with tempfile.TemporaryDirectory() as temp, patch(
         "whatsapp_vault.usb_automation.WindowsPassword.read", return_value=None
     ):
-        from whatsapp_vault.cloud_sync import connect_beta, sync_with_shared_folder
+        from whatsapp_vault.cloud_sync import connect_beta, inspect_destination, sync_with_shared_folder
         from whatsapp_vault.db import VaultDB
         # Windows runners can supply a short (8.3) alias for TEMP.
         temp = Path(temp).resolve()
         app = VaultApp(VaultConfig(temp / "local"))
         folder = temp / "mirror"
         folder.mkdir()
-        connect_beta(app.db, str(folder))
+        connect_beta(app.db, str(folder), reviewed=inspect_destination(app.db, str(folder)))
         peer = VaultDB(temp / "peer" / "vault.db")
         connect_beta(peer, str(folder))
         # Simulate a completed, encrypted transfer awaiting user input.
@@ -60,6 +60,7 @@ def main():
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
             print(ascii(result.stdout))
             result.check_returncode()
+            assert next((folder / "Chats").glob("*/INDEX.md")).is_file()
         finally:
             server.shutdown()
             server.server_close()

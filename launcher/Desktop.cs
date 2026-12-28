@@ -932,13 +932,6 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
     readonly DispatcherTimer folderTimer=new DispatcherTimer();
     bool folderPolling, folderRunning, manualSync;
     string lastRenderedRun="", lastTransfer="";
-    static string Provider(string path){
-        string[] parts=path.Split('\\','/');
-        if(parts.Any(p=>p.Equals("My Drive",StringComparison.OrdinalIgnoreCase) || p.StartsWith("Google Drive",StringComparison.OrdinalIgnoreCase)))return "Google Drive";
-        if(parts.Any(p=>p.StartsWith("OneDrive",StringComparison.OrdinalIgnoreCase)))return "OneDrive";
-        if(parts.Any(p=>p.StartsWith("Dropbox",StringComparison.OrdinalIgnoreCase)))return "Dropbox";
-        return "Cloud";
-    }
     static string Duration(object seconds){
         var t=TimeSpan.FromSeconds(Convert.ToDouble(seconds));
         return String.Format("{0:00}:{1:00}:{2:00}",(int)t.TotalHours,t.Minutes,t.Seconds);
@@ -961,24 +954,23 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         var filter=(Row)reply["sync_filter"];
         bool connected=On(cloud,"configured");
         string folderPath=S(cloud,"sync_folder");
-        string provider=Provider(folderPath);
+
         Say("LocalPath",S(cloud,"local_folder"));
         Say("LocalCounts",String.Format("{0:N0} chats   ·   {1:N0} messages   ·   {2:N0} originals",
             cloud["local_chats"],cloud["local_messages"],cloud["local_originals"]));
-        Say("Mode",connected?provider+" folder"+(On(cloud,"reachable")?"":" offline"):"Local only");
-        Say("Shared",folderPath);
+        Say("Mode",connected?(On(cloud,"reachable")?"Saved to":"Folder offline"):"Where should Vault save your chats?");
+        Say("Shared",connected?folderPath:"This PC only");
         lastTransfer=TransferText(Value(cloud,"last_transfer") as Row);
         Say("Scope","Outgoing selection   ·   "+Outgoing(reply));
         Say("ScopeDetail",On(filter,"needs_review")?"Review your privacy settings before connecting.":
             S(filter,"mode")=="all"?"All current and future chats, including available attachments.":"Only selected chats and name matches, including available attachments.");
-        B("Share").Visibility=connected?Visibility.Collapsed:Visibility.Visible;
+        B("Share").Content=connected?"Change location":"Choose folder";
         B("Unshare").Visibility=B("SyncNow").Visibility=B("OpenShared").Visibility=connected?Visibility.Visible:Visibility.Collapsed;
         FolderControls();
         Say("ProviderInfo",connected?
-            (provider=="Google Drive"?"Google Drive upload · Click the Drive icon in the Windows taskbar and check Sync activity. Wait for “Everything is up to date.”":
-            "Cloud upload · Check your sync app in the Windows taskbar for upload completion.")+
-            " Vault checks the folder every five minutes, including in the tray.":
-            "First PC? Choose a new, empty private folder in Google Drive, OneDrive or Dropbox. On another PC, wait for Vault2-beta.id in that same folder.");
+            "Vault checks this folder every five minutes, including in the tray. For cloud folders, check your sync app for upload completion."+
+            (On(cloud,"readable")?" Readable files are in Chats, grouped by PC.":" To add readable files, choose Change location and select this folder again."):
+            "Choose an empty private folder or select an existing Vault folder from another PC. Use a shared location to sync across computers.");
         Say("LastSuccess",!connected?"":Value(cloud,"last_success_ts")==null?"No successful folder sync recorded yet.":
             "Last successful folder sync on this PC   ·   "+When(cloud,"last_success_ts"));
         if(folderRunning)return;
@@ -995,6 +987,9 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(!On(cloud,"reachable")){
             Say("FolderStage","Sync folder unavailable");
             Say("FolderCounts","Reconnect the original folder. Vault will retry automatically.");
+        }else if(On(cloud,"readable_pending")){
+            Say("FolderStage","Readable chats pending");
+            Say("FolderCounts","Vault will retry automatically. Check available space and folder access.");
         }else if(Convert.ToInt64(cloud["unpushed_messages"])>0 || Convert.ToInt64(cloud["pending_remote_bundles"])>0 || On(cloud,"ai_cleanup_pending")){
             Say("FolderStage","Changes pending");
             Say("FolderCounts",CountText(cloud["unpushed_messages"],"message")+" to copy   ·   "+CountText(cloud["pending_remote_bundles"],"incoming bundle")+" to check");
@@ -1002,8 +997,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         else if(Convert.ToInt64(report["messages_deferred"])>0 || Convert.ToInt64(report["bundles_pending"])>0 || On(report,"ai_cleanup_pending")){
             Say("FolderStage","Last sync incomplete · Check again");
         }else{
-            Say("FolderStage","Local folder sync finished   ·   100%");
-            Say("FolderCounts","Elapsed "+Duration(report["elapsed"])+"   ·   Check your cloud app for upload status.");
+            Say("FolderStage","Folder up to date   ·   100%");
+            Say("FolderCounts","Elapsed "+Duration(report["elapsed"]));
         }
         if(report!=null)ShowTransfer(report);
     }
@@ -1068,9 +1063,9 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             var report=(Row)data["report"];
             ShowTransfer(report);
             bool complete=state=="complete";
-            Say("FolderStage",complete?"Local folder sync finished   ·   100%":"Some changes still pending");
-            Say("FolderCounts","Elapsed "+elapsed+(complete?"   ·   Check your cloud app for upload status.":"   ·   Vault will retry automatically."));
-            if(complete)Say("Mode",Provider(Get<TextBlock>("Shared").Text)+" folder");
+            Say("FolderStage",complete?"Folder up to date   ·   100%":"Some changes still pending");
+            Say("FolderCounts","Elapsed "+elapsed+(complete?"":"   ·   Vault will retry automatically."));
+            if(complete)Say("Mode","Saved to");
             if(complete)Say("LastSuccess","Last successful folder sync on this PC   ·   "+When(report,"synced_at"));
         }catch(Exception){
             Say("FolderCounts","Waiting for a progress update from Vault…");
@@ -1083,9 +1078,10 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         panel.BringIntoView();
         Flag("All").Focus();
     }
-    bool ConfirmFolder(string path, Row reply){
-        string provider=Provider(path);
-        string title=provider=="Cloud"?"Sync with this folder":"Sync with "+provider;
+    bool ConfirmFolder(Row destination, Row reply){
+        string path=S(destination,"folder");
+        string previous=S(destination,"previous");
+        string title=S(destination,"identity")==""?"Save to this folder?":"Use this existing Vault?";
         var panel=new StackPanel {Margin=new Thickness(22)};
         var dialog=new Window {Owner=Window, Title=title, Width=530, SizeToContent=SizeToContent.Height,
             MaxHeight=SystemParameters.WorkArea.Height-25, WindowStartupLocation=WindowStartupLocation.CenterOwner,
@@ -1096,13 +1092,13 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         foreach(string line in new[]{
             path, Outgoing(reply),
             S(filter,"mode")=="all"?"Share all current and future chats.":"Share selected chats and matching names only.",
-            "Your chats and media stay on this PC. Vault adds new messages from other PCs, keeps conflicting versions separately and does not mirror deletions.",
-            "Sync starts now and repeats every five minutes. Your cloud app handles the upload.",
-            "Keep this folder private. Anyone with access can read messages, available originals and extracted text. This PC can receive all shared chats."
+            previous!="" && previous!=path?"The old folder stays intact and stops syncing. This PC keeps its history.":"Your history stays on this PC. Deletions are not mirrored.",
+            "Vault merges incoming chats now and every five minutes. Conflicting versions are kept separately.",
+            "Anyone with access can read chat pages, CSV files, attachments and extracted text. Use a private folder."
         })panel.Children.Add(new TextBlock{Text=line,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,12,0,0)});
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,16,0,0)};
         var cancel=new Button{Content="Cancel",IsCancel=true,Style=B("Unshare").Style};
-        var start=new Button{Content="Start sync",Style=B("Share").Style};
+        var start=new Button{Content="Save and continue",Style=B("Share").Style};
         start.Click+=(s,e)=>dialog.DialogResult=true;
         actions.Children.Add(cancel);
         actions.Children.Add(start);
@@ -1122,13 +1118,16 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             var reviewed=scope;
             if(disconnect){
                 if(!Confirm("Stop syncing this PC? Your local history and copies already in the shared folder will remain."))return;
+                await Api("sync/config",new {expected_filter=reviewed,sync_folder=folder,storage_v2=true});
             }else{
+                var destination=await Api("sync/config",new {expected_filter=reviewed,sync_folder=folder,storage_v2=true,inspect=true});
                 var reply=await Api("sync/status");
                 CheckScope();
                 if(scope!=reviewed)throw new Exception("The selection changed. Review it before connecting.");
-                if(!ConfirmFolder(folder,reply))return;
+                if(!ConfirmFolder(destination,reply))return;
+                CheckScope();
+                await Api("sync/config",new {expected_filter=reviewed,sync_folder=folder,storage_v2=true,destination=destination});
             }
-            await Api("sync/config",new {expected_filter=reviewed,sync_folder=folder,storage_v2=true});
             ++pairing;
             folderRunning=false;
             lastRenderedRun="";
@@ -1137,7 +1136,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(!disconnect)await AutoSync();
         }catch(Exception ex){
             Say("FolderWarning",ex.Message);
-            MessageBox.Show(Window,ex.Message,"Cloud sync",MessageBoxButton.OK,MessageBoxImage.Information);
+            MessageBox.Show(Window,ex.Message,"Vault location",MessageBoxButton.OK,MessageBoxImage.Information);
         }
     }
     async Task OpenStorageFolder(string target){

@@ -311,3 +311,80 @@ def test_desktop_quit_requires_confirmation_and_stops_accepting_work(tmp_path):
             assert not worker.is_alive() and app.usb_auto.stop.is_set()
         finally:
             server.shutdown()
+
+
+def save_location(db, folder):
+    from whatsapp_vault.cloud_sync import inspect_destination
+    review = inspect_destination(db, str(folder))
+    connect_beta(db, str(folder), reviewed=review)
+
+
+def test_one_location_two_pcs_and_change(network):
+    a, b, folder = network
+    seed(a, 0, 12, 1)
+    save_location(a, folder)
+    sync(a, folder)
+    save_location(b, folder)
+    sync(b, folder)
+    check(b, 12, 1)
+    assert len(list((folder / "Chats").glob("*/INDEX.md"))) == 2
+    seed(b, 12, 14, 0)
+    sync(b, folder)
+    sync(a, folder)
+    check(a, 14, 1)
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    other = folder.with_name("local")
+    other.mkdir()
+    save_location(a, other)
+    assert sync(a, other).messages_pushed == 14
+    assert sync(a, other).messages_pushed == 0
+    assert all(p.read_bytes() == original for p, original in before.items())
+    assert not list(other.rglob("vault.db"))
+    assert any(b"Test message 13" in p.read_bytes() for p in other.rglob("*.csv"))
+
+
+def test_cancel_race_and_switch_rollback(network):
+    from whatsapp_vault.cloud_sync import inspect_destination
+    import sqlite3
+    a, b, folder = network
+    save_location(a, folder)
+    seed(a, 0, 7, 0)
+    sync(a, folder)
+    other = folder.with_name("other")
+    other.mkdir()
+    review = inspect_destination(a, str(other))
+    assert not list(other.iterdir())
+    save_location(b, other)
+    with pytest.raises(ValueError, match="changed"):
+        connect_beta(a, str(other), reviewed=review)
+    with pytest.raises(ValueError):
+        save_location(a, folder / "media")
+    a._conn.execute("""CREATE TRIGGER fail_change BEFORE INSERT ON settings
+                       WHEN NEW.key='sync_folder' BEGIN SELECT RAISE(ABORT,'full'); END""")
+    with pytest.raises(sqlite3.IntegrityError):
+        save_location(a, other)
+    assert a.get_setting("sync_folder") == str(folder)
+    assert sync(a, folder).messages_pushed == 0
+    check(a, 7, 0)
+
+
+def test_readable_retry_and_privacy(network, monkeypatch):
+    from whatsapp_vault import ai_archive
+    a, _, folder = network
+    seed(a, 0, 2, 0)
+    cid = a.get_sync_filter()["effective_chat_ids"][0]
+    a.insert_message(chat_jid="hidden", body="Excluded secret", timestamp=1730000000)
+    a.set_sync_filter(mode="selected", allowed_chat_ids=[cid])
+    save_location(a, folder)
+    with monkeypatch.context() as patch:
+        def fail(*args, **kwargs):
+            raise OSError("full")
+        patch.setattr(ai_archive, "build_ai_archive", fail)
+        with pytest.raises(OSError):
+            sync(a, folder)
+    assert a.get_setting("readable_pending") == "1"
+    assert not a.get_setting("folder_last_success")
+    assert sync(a, folder).messages_pushed == 0
+    assert a.get_setting("readable_pending") == "0"
+    assert all(b"Excluded secret" not in p.read_bytes() for p in (folder / "Chats").rglob("*") if p.is_file())
+    assert sync(a, folder).ai_archive_files_written == 0

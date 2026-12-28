@@ -5,7 +5,8 @@ Architecture:
 - The shared folder contains immutable bundles, media blobs, and an optional AI archive:
     <sync_folder>/bundles/<machine_id>-<utc_ts>-<short_uuid>.json.gz
     <sync_folder>/media/<sha256[:2]>/<sha256>.<ext>
-    <sync_folder>/ai-archive/   (optional Markdown and CSV mirror)
+    <sync_folder>/Chats/PC-…/   (readable pages per paired computer)
+    <sync_folder>/ai-archive/   (legacy mirror)
 - Every file is written atomically (.tmp -> os.replace) so cloud clients never sync partial files
   or produce conflicting database copies.
 """
@@ -20,6 +21,7 @@ import os
 import re
 import stat
 import time
+import tempfile
 import threading
 import uuid
 import zlib
@@ -192,37 +194,67 @@ def _copy_blob_once(src: Path, dst: Path, sha: str, *, outgoing: bool = False) -
 MARKER = "Vault2-beta.id"
 
 
-def connect_beta(db: VaultDB, folder: str) -> None:
-    """Only pair dedicated roots. Never initialize a v1 archive or private vault."""
-    previous = db.get_setting("sync_folder")
-    if not folder:
-        db.set_settings({"sync_folder": "", "sync_v2_id": "", "last_cloud_sync_ts": "",
-                         "folder_last_success": "", "folder_last_report": "", "folder_last_transfer": ""})
-        return
-    path = Path(folder).expanduser()
-    if not path.is_absolute() or not path.is_dir() or path.resolve() != path:
+def inspect_destination(db: VaultDB, folder: str) -> dict[str, str]:
+    """Review the exact destination without changing either folder."""
+    root = Path(folder).expanduser()
+    if not root.is_absolute() or not root.is_dir() or root.resolve() != root:
         raise ValueError("Choose a connected, existing folder.")
-    if previous and Path(previous) != path:
-        raise ValueError("Switch to local only before changing locations.")
-    root = validate_sync_folder(db, path)
+    previous = db.get_setting("sync_folder")
+    current = db.get_setting("sync_v2_id")
+    if previous and Path(previous) == root and current:
+        validate_sync_folder(db, root)
+    else:
+        _check_location(db, root)
+        if previous and (root.is_relative_to(previous) or Path(previous).is_relative_to(root)):
+            raise ValueError("Choose a separate folder outside the current Vault folder.")
     if os.environ.get("LOCALAPPDATA"):
         stable = (Path(os.environ["LOCALAPPDATA"]) / "WhatsAppVault").resolve()
         if root.is_relative_to(stable) or stable.is_relative_to(root):
-            raise ValueError("Keep beta sync outside the installed vault.")
-    if root.is_relative_to(db.db_path.parent):
-        raise ValueError("Keep cloud sync outside your private vault.")
-    marker = root / MARKER
-    if not marker.exists():
-        if any(root.iterdir()):
-            raise ValueError("Choose an empty folder or wait for the Vault 2 beta folder to finish syncing.")
-        with marker.open("x", encoding="ascii") as output:
-            output.write(uuid.uuid4().hex)
-    identity = read_identity(root)
+            raise ValueError("Keep sync outside the installed vault.")
+    if root.is_relative_to(db.db_path.parent) or root == root.parent:
+        raise ValueError("Choose a dedicated folder outside your private vault.")
+    identity = ""
+    if (root / MARKER).exists():
+        identity = read_identity(root)
+    elif any(root.iterdir()):
+        raise ValueError("Choose an empty folder or wait for the existing Vault folder to finish syncing.")
+    return dict(folder=str(root), identity=identity, previous=previous, current=current)
+
+
+def connect_beta(db: VaultDB, folder: str, *, reviewed=None) -> None:
+    """An explicit reviewed save can switch directly without disconnecting first."""
+    previous = db.get_setting("sync_folder")
+    if not folder:
+        db.set_settings({"sync_folder": "", "sync_v2_id": "", "last_cloud_sync_ts": "",
+                         "folder_last_success": "", "folder_last_report": "", "folder_last_transfer": "",
+                         "readable_id": ""})
+        return
+    if reviewed is None and previous and Path(previous) != Path(folder):
+        raise ValueError("Review the new location before changing folders.")
+    destination = inspect_destination(db, folder)
+    if reviewed is not None and destination != reviewed:
+        raise ValueError("The folder changed. Choose it again and review the location.")
+    root = Path(destination["folder"])
+    identity = destination["identity"]
+    if reviewed is not None and identity:
+        # A readable folder may be shared read-only. Check before retiring the old pairing.
+        with tempfile.TemporaryFile(dir=root):
+            pass
+    if not identity:
+        identity = uuid.uuid4().hex
+        with (root / MARKER).open("x", encoding="ascii") as output:
+            output.write(identity)
+    if read_identity(root) != identity:
+        raise ValueError("The Vault folder changed. Choose it again.")
+    changed = not previous or Path(previous) != root or identity != destination["current"]
     settings = {"sync_folder": str(root), "sync_v2_id": identity}
-    if not previous:
-        db.reset_push_watermarks()
+    if reviewed is not None and (changed or not db.get_setting("readable_id")):
+        settings.update(readable_id=uuid.uuid4().hex, readable_pending="1")
+    if changed:
         settings.update(last_cloud_sync_ts="", folder_last_success="", folder_last_report="", folder_last_transfer="")
-    db.set_settings(settings)
+        db.save_sync_destination(settings)
+    else:
+        db.set_settings(settings)
 
 
 def read_identity(root: Path) -> str:
@@ -241,6 +273,10 @@ def validate_sync_folder(db: VaultDB, folder: Path) -> Path:
     identity = db.get_setting("sync_v2_id")
     if identity and (root != Path(db.get_setting("sync_folder")) or read_identity(root) != identity):
         raise ValueError("Cloud folder changed. Reconnect the original folder.")
+    return _check_location(db, root)
+
+
+def _check_location(db: VaultDB, root: Path) -> Path:
     local = db.db_path.parent
     compact = db.get_setting("compact_archive_folder")
     if compact and (root.is_relative_to(compact) or Path(compact).is_relative_to(root)):
@@ -251,7 +287,7 @@ def validate_sync_folder(db: VaultDB, folder: Path) -> Path:
         root.is_relative_to(path) or path.is_relative_to(root) for path in protected
     ):
         raise ValueError("Choose a dedicated sync folder separate from the vault and its private data.")
-    for name in ("bundles", "media", "ai-archive"):
+    for name in ("bundles", "media", "ai-archive", "Chats"):
         child = root / name
         if child.resolve() != child:
             raise ValueError(f"The shared {name} directory must not redirect to another location.")
@@ -373,6 +409,8 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
     target = bundles_dir / f"{bundle_id}.json.gz"
     if progress and payload["messages"]:
         bundle_doc["messages"] = _OutgoingMessages(payload["messages"], progress)
+    if db.get_setting("readable_id"):
+        db.set_setting("readable_pending", "1")
     _atomic_write_bundle(target, bundle_doc)
     if progress:
         progress("Recording the completed message file", 0, 0)
@@ -499,6 +537,8 @@ def pull_from_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progres
     selected = db.get_setting("sync_filter_mode").strip().lower() != "all"
 
     pending = [p for p in bundle_files if p.name[:-len(".json.gz")] not in applied]
+    if pending and db.get_setting("readable_id"):
+        db.set_setting("readable_pending", "1")
     for number, bpath in enumerate(pending, 1):
         batch = f" ({number} of {len(pending)})"
         if progress:
@@ -689,6 +729,7 @@ def sync_with_shared_folder(
     sync_root = validate_sync_folder(db, sync_folder)
 
     pulled = pull_from_shared_folder(db, sync_root, progress=progress)
+    readable = db.get_setting("readable_id") if db.get_setting("sync_v2_id") else ""
     pushed = push_to_shared_folder(db, sync_root, progress=progress)
     if progress:
         progress("Checking the sync result", 0, 0)
@@ -701,6 +742,30 @@ def sync_with_shared_folder(
         ai_rep = refresh_shared_archive(db, sync_root, enabled=mirror_enabled)
         if ai_rep:
             ai_written = ai_rep.files_written
+
+    if readable:
+        # Each PC owns its own generated pages. Never prune a peer's selection.
+        from .ai_archive import build_ai_archive
+        if not re.fullmatch("[a-f0-9]{32}", readable):
+            raise ValueError("Invalid readable archive location.")
+        pages = sync_root / "Chats" / ("PC-" + readable[:12])
+        if pages.resolve() != pages:
+            raise ValueError("The Chats folder must not redirect elsewhere.")
+        if (pushed["bundle_id"] or db.get_setting("readable_pending") == "1"
+                or not (pages / "INDEX.md").is_file()):
+            db.set_setting("readable_pending", "1")
+            if not pulled["bundles_pending"] and not pushed["messages_deferred"]:
+                validate_sync_folder(db, sync_root)
+                if progress:
+                    progress("Saving readable chats", 0, 0)
+                def writing(stage):
+                    if progress:
+                        progress(stage, 0, 0)
+                archive = build_ai_archive(db, pages, allowed_chat_ids=db.get_effective_sync_chat_ids(),
+                                           progress=writing)
+                validate_sync_folder(db, sync_root)
+                ai_written = archive.files_written
+                db.set_setting("readable_pending", "0")
 
     now = time.time()
 
@@ -795,6 +860,8 @@ def get_cloud_sync_status(db: VaultDB) -> dict[str, Any]:
     return {
         "conflicts": db.sync_conflict_count(),
         "configured": configured,
+        "readable": bool(db.get_setting("readable_id")),
+        "readable_pending": bool(db.get_setting("readable_id")) and db.get_setting("readable_pending") == "1",
         "ai_cleanup_pending": configured and bool(db.pending_archive_cleanup(Path(folder_str))),
         "sync_folder": folder_str,
         "reachable": reachable,

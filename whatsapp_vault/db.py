@@ -1744,6 +1744,8 @@ class VaultDB:
                 if self.get_setting("compact_archive_folder"):
                     self._conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('compact_pending','1')")
                 folder = self.get_setting("sync_folder").strip()
+                if folder and self.get_setting("readable_id"):
+                    self._conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('readable_pending','1')")
                 if folder and not self.get_setting("sync_v2_id"):
                     self._conn.execute(
                         "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
@@ -1960,6 +1962,15 @@ class VaultDB:
             self._conn.execute(
                 f"UPDATE messages SET sync_pushed_at = ? WHERE id IN ({placeholders})",
                 [ts, *chunk],
+            )
+
+    def save_sync_destination(self, settings: dict[str, str]) -> None:
+        """Switch destination and reset delivery receipts in one SQLite transaction."""
+        with self._savepoint():
+            self.reset_push_watermarks()
+            self._conn.executemany(
+                "INSERT INTO settings(key,value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", settings.items()
             )
 
     def reset_push_watermarks(self) -> None:
