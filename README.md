@@ -2,11 +2,20 @@
 
 [Download the latest Windows installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/latest)
 
+### Windows desktop
+
+Launch WhatsAppVault.exe for native WPF screens. Chats, search, backups, AI folders, sync and updates run in a Windows window. The launcher starts the local Python service with browser launch disabled. Closing the window leaves the USB watcher in the tray. Choose Quit WhatsApp Vault in the tray to exit.
+
+- **Backup** keeps previously imported messages and original attachments when later imports omit them. Connect before disappearing messages expire. Automatic Quick Backup is opt-in and runs on USB connection while Vault is running. It cannot recover content that was absent from every import.
+- **Find local Vault backups** lists completed backups. Choose a media backup, preview chats, select types and preview attachments before importing. Sync & Pick Chats can also use a compatible saved source. A second USB transfer may still require the entire iPhone backup stream.
+- **AI & Sync** offers separate one-time copies with or without original files. Both can contain existing extracted text and indexes. Review privacy before sharing. Automatic text archive files contain no original media. The shared folder option can include original files.
+- The optional local web interface remains available for features such as calendar browsing and provider settings via the Python entry point. Some instructions below describe that interface. The Windows launcher never starts it in a browser.
+
 ### Updating Vault
 
-Install version 1.10.2 or later once. Choose **Check for updates** in the sidebar. You can also turn on daily checks while the app is open. Vault contacts GitHub to find the latest stable release. It sends no chats, phone IDs or backup credentials with those requests.
+Install version 1.10.2 or later once. Choose **Check for updates** at the top of the window. You can also turn on daily checks while the app is open. Vault contacts GitHub to find the latest stable release. It sends no chats, phone IDs or backup credentials with those requests.
 
-Choose **Download update**. Vault checks the file size and SHA-256 digest against GitHub’s release metadata. Choose **Quit Vault and install** when ready, then follow Windows Setup and keep your existing folder. Wait for imports, backups and media jobs to finish first. Portable users can choose **View releases** and extract the new portable ZIP after quitting Vault from the tray.
+Choose **Download update**. Vault checks the file size and SHA-256 digest against GitHub’s release metadata. Choose **Quit Vault and install** when ready, then follow Windows Setup and keep your existing folder. Wait for imports, backups and media jobs to finish first. Portable users can visit the releases page and extract the new portable ZIP after quitting Vault from the tray.
 
 For maintainers, increment the version in `version.txt`, the installer, the sidebar and the package fallback before publishing a new version on the public repository’s `main` branch. The updater ignores equal and older versions.
 

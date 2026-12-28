@@ -354,3 +354,32 @@ def test_plain_manifest_rejects_namesakes_and_conflicting_paths(tmp_path: Path) 
     finally:
         conn.close()
         db.close()
+
+
+def test_accumulate_messages_after_disappearing_from_later_backups(tmp_path):
+    source = tmp_path / "ios"
+    source.mkdir()
+    cs = source / "ChatStorage.sqlite"
+    _create_synthetic_chatstorage(cs, source)
+    db = VaultDB(tmp_path / "private" / "vault.db")
+    try:
+        import_chatstorage_sqlite(db, cs, media_root=source)
+        chat = next(c for c in db.list_chats() if c["title"] == "Taylor")
+        original = db.get_chat_messages(chat["id"])
+        link = original[1]["media_sha256"]
+        path = db.media_store.root / db.get_media(link)["rel_path"]
+        blob = path.read_bytes()
+        with sqlite3.connect(cs) as conn:
+            conn.execute("DELETE FROM ZWAMESSAGE WHERE Z_PK = 2")
+            conn.execute("UPDATE ZWAMESSAGE SET ZTEXT = '' WHERE Z_PK = 1")
+            conn.execute("INSERT INTO ZWAMESSAGE VALUES (4,1,'new',0,800000000,'Fresh',0,NULL,NULL,NULL,NULL,NULL,NULL)")
+        conn.close()
+        assert import_chatstorage_sqlite(db, cs, _whatsapp_text_only=True).messages_added == 1
+        assert import_chatstorage_sqlite(db, cs, media_root=source).messages_added == 0
+        rows = db.get_chat_messages(chat["id"])
+        assert len(rows) == 3
+        assert rows[0]["body"] == original[0]["body"] != ""
+        assert rows[1]["media_sha256"] == link and path.read_bytes() == blob
+        assert rows[2]["body"] == "Fresh"
+    finally:
+        db.close()

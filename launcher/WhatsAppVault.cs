@@ -1,4 +1,4 @@
-// Native windowless Windows launcher for WhatsApp Vault.
+// Native Windows desktop for WhatsApp Vault.
 // Builds with built-in .NET Framework csc.exe (see build-windows.ps1 / build-bundle.ps1) — zero PowerShell window flash.
 
 using System;
@@ -20,6 +20,7 @@ namespace WhatsAppVaultLauncher
         private static void Main()
         {
             Application.EnableVisualStyles();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
             Application.SetCompatibleTextRenderingDefault(false);
             // Reopening the desktop shortcut must not start a second USB watcher.
             string root = Environment.GetEnvironmentVariable("WHATSAPP_VAULT_DATA_DIR");
@@ -40,7 +41,7 @@ namespace WhatsAppVaultLauncher
                     timer.Tick += (s, e) => {
                         if (_backend != null && _backend.HasExited && _backend.ExitCode == 42)
                         {
-                            Application.Exit();
+                            System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
                             return;
                         }
                         if (!String.IsNullOrEmpty(_launchUrl) && reopen.WaitOne(0))
@@ -106,12 +107,12 @@ namespace WhatsAppVaultLauncher
                     {
                         tray.Visible = false;
                         StopBackend();
-                        Application.Exit();
+                        System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
                     });
 
                     tray.ContextMenuStrip = menu;
                     tray.DoubleClick += (s, e) => OpenAppWindow(_launchUrl);
-                    Application.Run();
+                    System.Windows.Threading.Dispatcher.Run();
                 }
             }
             finally
@@ -267,31 +268,15 @@ namespace WhatsAppVaultLauncher
             return null;
         }
 
+        private static Desktop _desktop;
         private static void OpenAppWindow(string url)
         {
-            string[] candidates = new[]
-            {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\Edge\\Application\\msedge.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft\\Edge\\Application\\msedge.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google\\Chrome\\Application\\chrome.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google\\Chrome\\Application\\chrome.exe")
-            };
-
-            foreach (string browser in candidates)
-            {
-                if (File.Exists(browser))
-                {
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = browser,
-                        Arguments = "--app=\"" + url + "\" --window-size=1320,860",
-                        UseShellExecute = false
-                    });
-                    return;
-                }
-            }
-
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            if (_desktop == null) _desktop = new Desktop(url);
+            var window = _desktop.Window;
+            window.Show();
+            if (window.WindowState == System.Windows.WindowState.Minimized)
+                window.WindowState = System.Windows.WindowState.Normal;
+            window.Activate();
         }
 
         private static string FindExecutable(string exeName)
