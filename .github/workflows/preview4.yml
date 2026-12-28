@@ -1,0 +1,45 @@
+name: Build Preview 4 draft asset
+on:
+  push:
+    branches: [beta/2.0]
+    paths: [.github/workflows/preview4.yml]
+permissions: {}
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5158e5467d93cfb9088f8cc6f62a73d2402abe0b
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          .\build-bundle.ps1
+          Move-Item dist/WhatsAppVault-Beta2-Portable.zip dist/Vault-2.0-beta-portable.zip
+          Get-FileHash dist/Vault-2.0-beta-portable.zip | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview4
+          path: dist/Vault-2.0-beta-portable.zip
+          if-no-files-found: error
+          retention-days: 3
+  attach:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          gh api repos/$GH_REPO/releases/501169693 | jq -e '.draft and .prerelease and .tag_name=="beta-2.0.0-preview.4" and .target_commitish=="5158e5467d93cfb9088f8cc6f62a73d2402abe0b"'
+          unzip -tq Vault-2.0-beta-portable.zip
+          sha256sum Vault-2.0-beta-portable.zip
+          gh release upload beta-2.0.0-preview.4 Vault-2.0-beta-portable.zip
