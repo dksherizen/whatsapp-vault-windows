@@ -1,3 +1,4 @@
+!error "Private portable beta. Windows installer is disabled in this checkout."
 ; WhatsApp Vault — Per-User Windows Installer (NSIS 3, zero Admin/UAC prompt)
 ; Installs the self-contained portable bundle (WhatsAppVault.exe + bundled Python + pymobiledevice3)
 ; into $LOCALAPPDATA\WhatsAppVault while preserving any existing user vault.db & media\ on upgrade/uninstall.
@@ -7,7 +8,7 @@ Unicode True
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.12.0"
+  !define APP_VERSION "2.0.0"
 !endif
 
 !ifndef BUNDLE_DIR

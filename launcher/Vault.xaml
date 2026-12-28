@@ -1,5 +1,5 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="WhatsApp Vault" Background="#F3F7F6" Foreground="#163630" FontFamily="Segoe UI" FontSize="14" Width="1210" Height="800" MinHeight="530" MinWidth="850" WindowStartupLocation="CenterScreen" UseLayoutRounding="True">
+ Title="WhatsApp Vault 2.0 Beta" WindowState="Maximized" Background="#F3F7F6" Foreground="#163630" FontFamily="Segoe UI" FontSize="14" Width="1000" Height="640" MinHeight="530" MinWidth="850" WindowStartupLocation="CenterScreen" UseLayoutRounding="True">
  <Window.Resources>
   <Style TargetType="Button">
    <Setter Property="Background" Value="#E4F2EF"/><Setter Property="Foreground" Value="#006D60"/><Setter Property="Padding" Value="15,10"/><Setter Property="Margin" Value="0,4,8,4"/><Setter Property="FontWeight" Value="SemiBold"/>
@@ -20,9 +20,8 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <Button DockPanel.Dock="Right" Name="Updates" Content="Check for updates"/>
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0"/>
-   <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault</TextBlock>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Private beta   ·   Updates off"/>
+   <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0 Beta</TextBlock>
   </DockPanel>
   <TextBlock Name="Status" DockPanel.Dock="Bottom" Margin="10,10,10,0" TextWrapping="Wrap" Foreground="#45635D"/>
   <TabControl Name="Tabs" TabStripPlacement="Left" BorderThickness="0" Padding="12">
@@ -48,7 +47,7 @@
         <Border CornerRadius="12" Background="{Binding Color}" HorizontalAlignment="{Binding Side}" Padding="13,9" Margin="10,4" MaxWidth="680">
          <StackPanel>
           <TextBlock Text="{Binding Byline}" Foreground="#217769" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
-          <TextBlock Text="{Binding Body}" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="15"/>
+          <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" FontSize="15"><Run Text="{Binding Before, Mode=OneWay}"/><Run Text="{Binding Match, Mode=OneWay}" Background="#FFE28F" FontWeight="SemiBold"/><Run Text="{Binding After, Mode=OneWay}"/></TextBlock>
           <Button Content="{Binding Attachment}" Visibility="{Binding HasFile}" HorizontalAlignment="Left"/>
          </StackPanel>
         </Border>
@@ -78,7 +77,7 @@
       </StackPanel>
      </Expander>
      <TextBlock Style="{StaticResource Heading}">Existing backup</TextBlock>
-     <TextBlock TextWrapping="Wrap">Import all available chats and saved media from a local iPhone backup. Use the password above if encrypted.</TextBlock>
+     <TextBlock TextWrapping="Wrap">Choose a folder, then preview or import. Choosing a folder does not import anything. For encrypted backups, enter the backup password above. Only automatic backup setup saves it.</TextBlock>
      <WrapPanel><Button Name="Local" Content="Choose backup folder"/><Button Name="Staged" Content="Find local Vault backups"/></WrapPanel>
      <ComboBox Name="Sources" Padding="7"/>
      <WrapPanel><Button Name="Import" Content="Import all without USB"/><Button Name="Preview" Content="Preview chats and attachments"/><Button Name="Pick" Content="Sync &amp; Pick Chats"/></WrapPanel>
@@ -94,19 +93,29 @@
      </StackPanel>
     </StackPanel></ScrollViewer>
    </TabItem>
-   <TabItem Header="AI &amp; Sync">
-    <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="22">
-     <TextBlock Style="{StaticResource Heading}">AI folders</TextBlock>
-     <TextBlock Name="Scope" TextWrapping="Wrap"/>
-     <TextBlock TextWrapping="Wrap" Margin="0,8,0,8">Create a separate folder for an assistant you trust. Both options include messages and indexes. Only the second copies available originals. No API key required.</TextBlock>
-     <WrapPanel><Button Style="{StaticResource Primary}" Name="TextCopy" Content="Messages only"/><Button Name="MediaCopy" Content="Messages + attachments"/><Button Name="OpenCopy" Content="Open copy" IsEnabled="False"/></WrapPanel>
-     <TextBlock Name="Result" TextWrapping="Wrap"/>
-     <TextBlock Style="{StaticResource Heading}">Automatic text archive</TextBlock>
-     <TextBlock TextWrapping="Wrap">Choose an empty folder inside Google Drive, Dropbox, OneDrive or another local folder. Updates after imports. Anyone with access can read the selected chats.</TextBlock>
-     <TextBox Name="Folder" IsReadOnly="True"/>
-     <WrapPanel><Button Name="Connect" Content="Choose folder"/><Button Name="Refresh" Content="Update archive"/><Button Name="Disconnect" Content="Disconnect"/></WrapPanel>
-     <Expander Header="Privacy   ·   Choose which chats can be exported" Padding="10" Margin="0,20,0,4">
+   <TabItem Header="Storage">
+    <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="24,4" MaxWidth="880">
+     <TextBlock Style="{StaticResource Heading}">Where your chats are saved</TextBlock>
+     <TextBlock TextWrapping="Wrap">Your working copy stays on this PC. To combine histories across computers, choose the same synced folder on each PC.</TextBlock>
+     <Border CornerRadius="10" Background="#EDF7F4" Padding="18" Margin="0,16">
       <StackPanel>
+       <TextBlock Name="Mode" FontWeight="SemiBold" FontSize="18"/>
+       <TextBlock Name="Shared" TextWrapping="Wrap" Margin="0,6"/>
+       <TextBlock Name="Scope" TextWrapping="Wrap"/>
+       <WrapPanel Margin="0,10,0,0">
+        <Button Name="Share" Style="{StaticResource Primary}" Content="Set up cloud sync"/>
+        <Button Name="SyncNow" Style="{StaticResource Primary}" Content="Sync now"/>
+        <Button Name="Unshare" Content="Use local only"/>
+       </WrapPanel>
+       <TextBlock Name="SyncInfo" TextWrapping="Wrap" Margin="0,6"/>
+       <Button Name="Conflicts" HorizontalAlignment="Left" Visibility="Collapsed" Content="Review differing messages"/>
+       <TextBlock Name="Coverage" Foreground="#365650" TextWrapping="Wrap" Margin="0,4"/>
+      </StackPanel>
+     </Border>
+     <TextBlock TextWrapping="Wrap">On the first PC choose an empty folder in Google Drive, OneDrive or Dropbox. On other PCs wait for Vault2-beta.id to arrive before connecting. Sync does not replace a separate backup. Messages and originals are readable by anyone with access. Disconnecting leaves earlier copies in place.</TextBlock>
+     <Expander Header="Privacy   ·   Choose outgoing chats and AI access" Padding="10" Margin="0,20,0,4">
+      <StackPanel>
+       <TextBlock TextWrapping="Wrap">This limits new outgoing data. All incoming chats in the shared folder can be received. Previously shared copies remain available.</TextBlock>
        <CheckBox Name="All" Content="Include all current and future chats"/>
        <TextBlock Text="Additional chat name patterns, separated by commas"/>
        <TextBox Name="Patterns"/>
@@ -114,13 +123,13 @@
        <Button Name="SaveScope" Content="Save privacy settings" HorizontalAlignment="Left"/><Button Name="Reload" Content="Reload saved selection" HorizontalAlignment="Left"/>
       </StackPanel>
      </Expander>
-     <Expander Header="Full archive and shared folders" Padding="10" Margin="0,10">
+     <Expander Header="AI access and one-time exports" Padding="10" Margin="0,10">
       <StackPanel>
-       <TextBlock TextWrapping="Wrap">A shared folder syncs messages and available media between PCs. Anyone who can access it can read your exported data. Use a separate folder for the automatic text archive.</TextBlock>
-       <TextBox Name="Shared" IsReadOnly="True"/>
-       <WrapPanel><Button Name="Share" Content="Choose shared folder"/><Button Name="SyncNow" Content="Sync now"/><Button Name="Unshare" Content="Disconnect"/></WrapPanel>
-       <CheckBox Name="Index" Content="Update the full AI archive on import"/>
-       <WrapPanel><Button Name="Reindex" Content="Refresh indexes"/><Button Name="OpenIndex" Content="Open AI archive"/></WrapPanel>
+       <CheckBox Name="Index" Content="Update this PC’s AI archive on import"/>
+       <WrapPanel><Button Name="Reindex" Content="Refresh indexes"/><Button Name="OpenIndex" Content="Open local AI archive"/></WrapPanel>
+     <TextBlock TextWrapping="Wrap" Margin="0,8,0,8">Create a separate folder for an assistant you trust. Both options include messages and indexes. Only the second copies available originals. No API key required.</TextBlock>
+     <WrapPanel><Button Style="{StaticResource Primary}" Name="TextCopy" Content="Messages only"/><Button Name="MediaCopy" Content="Messages + attachments"/><Button Name="OpenCopy" Content="Open copy" IsEnabled="False"/></WrapPanel>
+     <TextBlock Name="Result" TextWrapping="Wrap"/>
       </StackPanel>
      </Expander>
      <Expander Header="Advanced   ·   Offline transcription" Padding="10" Margin="0,10">
@@ -130,15 +139,6 @@
       </StackPanel>
      </Expander>
     </StackPanel></ScrollViewer>
-   </TabItem>
-   <TabItem Header="Updates">
-    <StackPanel Margin="22">
-     <TextBlock Style="{StaticResource Heading}">Windows updates</TextBlock>
-     <TextBlock Name="Release" TextWrapping="Wrap" FontSize="16" Margin="0,8"/>
-     <ProgressBar Name="Downloading" Height="5" Foreground="#00796B"/>
-     <CheckBox Name="Auto" Content="Check GitHub daily while Vault is open"/>
-     <WrapPanel><Button Name="Install" Style="{StaticResource Primary}" Content="Download update" IsEnabled="False"/><Button Name="Check" Content="Check again"/></WrapPanel>
-    </StackPanel>
    </TabItem>
   </TabControl>
  </DockPanel>

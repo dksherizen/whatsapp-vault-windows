@@ -357,8 +357,9 @@ IOS_MESSAGE_TYPE_MAP = {
 
 ENCRYPTED_PASSWORD_REQUIRED_MSG = (
     "This iPhone backup is encrypted. Enter your iPhone Backup Password "
-    "(RAM-only, never saved) and click 'Import Already-Downloaded Backup' "
-    "— your backup is already on disk, no USB re-transfer needed!"
+    "and retry Preview chats and attachments or Import all without USB. "
+    "No USB re-transfer is needed. These actions do not save your password. "
+    "Only automatic backup setup saves it in Windows Credential Manager."
 )
 
 INCORRECT_PASSPHRASE_MSG = (

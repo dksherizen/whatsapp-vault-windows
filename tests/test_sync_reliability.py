@@ -221,7 +221,10 @@ def test_failed_publication_cleans_temp_and_preserves_watermark(pcs, monkeypatch
         raise OSError("publication failed")
 
     with monkeypatch.context() as m:
-        m.setattr("whatsapp_vault.cloud_sync.os.replace", fail)
+        # Immutable bundle publication uses an exclusive move on Windows and
+        # an exclusive link elsewhere. Inject the fault at the actual boundary.
+        import os
+        m.setattr("whatsapp_vault.cloud_sync.os." + ("rename" if os.name == "nt" else "link"), fail)
         with pytest.raises(OSError, match="publication failed"):
             push_to_shared_folder(home, shared)
     assert not list((shared / "bundles").iterdir())

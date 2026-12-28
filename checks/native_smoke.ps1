@@ -1,13 +1,13 @@
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationFramework
-$exe=[Reflection.Assembly]::LoadFrom((Resolve-Path 'WhatsAppVault.exe'))
+$exe=[Reflection.Assembly]::LoadFrom((Resolve-Path 'WhatsAppVaultBeta.exe'))
 $type=$exe.GetType('WhatsAppVaultLauncher.Desktop')
 $flags=[Reflection.BindingFlags]'Instance,NonPublic'
 $app=$type.GetConstructors($flags)[0].Invoke(@([Console]::ReadLine()))
 $win=$type.GetField('Window',$flags).GetValue($app)
 [Threading.SynchronizationContext]::SetSynchronizationContext([Windows.Threading.DispatcherSynchronizationContext]::new($win.Dispatcher))
 $win.ShowInTaskbar=$false
-$win.ShowActivated=$false
+$win.ShowActivated=$true
 $win.Opacity=0
 [Console]::OutputEncoding=[System.Text.Encoding]::UTF8
 $win.Show()
@@ -44,13 +44,28 @@ $thread.ScrollIntoView($thread.Items[99])
 Wait-View {$thread.Items.Count -ge 200 -and $thread.Items[199].Body -eq 'Sample message 199'}
 $win.FindName('Query').Text='Sample'
 Invoke-VaultButton Find
-Wait-View {$thread.Items.Count -eq 80}
+Wait-View {$thread.Items.Count -eq 80 -and $thread.Items[0].Match -eq 'Sample' -and $thread.Items[0].Body -like 'Sample message*'}
+$win.FindName('Filter').Text='impossibleFilter'
+Wait-View {$thread.Items.Count -eq 0 -and !$win.FindName('Export').IsEnabled -and $win.FindName('TitleLine').Text.StartsWith('No matching')}
+$win.FindName('Filter').Clear()
+$win.FindName('Chats').SelectedIndex=0
+Wait-View {$thread.Items.Count -eq 100}
+$win.FindName('Kind').SelectedIndex=2
+Wait-View {$thread.Items.Count -eq 0 -and $win.FindName('Chats').SelectedIndex -eq -1}
+$win.FindName('Kind').SelectedIndex=0
+try {
+    $type.GetMethod("SelectFolder",$flags).Invoke($app,@([string]$env:TEMP))
+    throw 'Empty input accepted'
+} catch {
+    if (!$_.Exception.InnerException.Message.Contains('Nothing imported')) {throw}
+}
+Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 $win.FindName('Tabs').SelectedIndex=2
 Wait-View {$win.FindName('Selection').Items.Count -eq 1}
 $type.GetMethod("CheckScope",$flags).Invoke($app,@())
-Wait-View {$win.FindName('Version').Text.StartsWith('Installed v')}
+Wait-View {$win.FindName('Coverage').Text.Contains('320 messages') -and $win.WindowState -eq 'Maximized'}
 $win.Close()
 if ($win.IsVisible) { throw 'Tray close failed' }
 [Console]::OutputEncoding=[System.Text.Encoding]::UTF8

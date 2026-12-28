@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS media (
     created_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS sync_conflicts (
+    message_id INTEGER NOT NULL, bundle_id TEXT NOT NULL, variant TEXT NOT NULL,
+    received_at REAL NOT NULL, PRIMARY KEY (message_id, bundle_id, variant)
+);
+
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
@@ -721,6 +726,41 @@ class VaultDB:
             )
             return {(chat_id, stanza): (str(sender or ""), bool(has_reply)) for chat_id, stanza, sender, has_reply in rows}
 
+    def beta_coverage(self) -> dict[str, Any]:
+        """Local observations only. A sync pass cannot establish provider delivery."""
+        with self._lock:
+            ids = self.get_effective_sync_chat_ids()
+            where = "" if ids is None else " WHERE m.chat_id IN (SELECT value FROM json_each(?))"
+            args = () if ids is None else (json.dumps(sorted(ids)),)
+            row = self._conn.execute("""
+                SELECT count(*) AS messages, count(distinct m.chat_id) AS nonempty,
+                       max(m.timestamp) AS cutoff,
+                       count(CASE WHEN m.message_type IN ('image','photo','video','audio','voice','document','sticker')
+                                  AND m.media_sha256 IS NULL THEN 1 END) AS unlinked,
+                       count(CASE WHEN m.message_type IN ('audio','voice') AND
+                                COALESCE(trim(e.transcript),'')='' THEN 1 END) AS untranscribed
+                FROM messages m LEFT JOIN media_enrichments e ON e.sha256=m.media_sha256
+            """ + where, args).fetchone()
+            last = self._conn.execute("""
+                SELECT finished_at,source FROM sync_runs WHERE status='completed'
+                AND source NOT IN ('cloud_sync','ai_archive') ORDER BY finished_at DESC LIMIT 1
+            """).fetchone()
+            return dict(row, imported=last[0] if last else None, source=last[1] if last else None)
+
+    def conflict_samples(self):
+        with self._lock:
+            rows = self._conn.execute("""
+                SELECT c.title, m.external_id, m.body AS local_body,
+                    m.media_sha256 AS local_media, m.timestamp, s.variant
+                FROM sync_conflicts s JOIN messages m ON m.id=s.message_id
+                JOIN chats c ON c.id=m.chat_id ORDER BY s.received_at DESC LIMIT 50
+            """).fetchall()
+            return [dict(r, incoming=json.loads(r["variant"])) for r in rows]
+
+    def sync_conflict_count(self):
+        with self._lock:
+            return self._conn.execute("SELECT count(distinct message_id) FROM sync_conflicts").fetchone()[0]
+
     def insert_message(
         self,
         *,
@@ -743,6 +783,7 @@ class VaultDB:
         sync_pushed_at: Optional[float] = None,
         refresh_chat_stats: bool = True,
         _prepared_chat_id: int | None = None,
+        _incoming_bundle: str | None = None,
     ) -> InsertResult:
         """Insert a message if not already present (by external_id or fingerprint)."""
         # A ChatStorage import has already upserted each normalized session,
@@ -758,11 +799,23 @@ class VaultDB:
             # Check external_id collision first
             if ext_id:
                 hit = self._conn.execute(
-                    "SELECT id, media_sha256, reply_preview, reactions_json, sender_name FROM messages "
+                    "SELECT id, body, timestamp, from_me, media_caption, media_sha256, reply_preview, reactions_json, sender_name FROM messages "
                     "WHERE chat_id = ? AND external_id = ?",
                     (chat_id, ext_id),
                 ).fetchone()
                 if hit:
+                    if _incoming_bundle and (
+                        hit["body"] != body or hit["timestamp"] != timestamp or bool(hit["from_me"]) != from_me
+                        or (media_sha256 and hit["media_sha256"] and hit["media_sha256"] != media_sha256)
+                        or (media_caption and hit["media_caption"] and hit["media_caption"] != media_caption)
+                    ):
+                        variant = json.dumps(dict(body=body, timestamp=timestamp, from_me=from_me,
+                                                  media_sha256=media_sha256, media_caption=media_caption),
+                                             ensure_ascii=False, sort_keys=True)
+                        self._conn.execute("INSERT OR IGNORE INTO sync_conflicts VALUES(?,?,?,?)",
+                                           (hit["id"], _incoming_bundle, variant, time.time()))
+                        self._maybe_commit()
+                        return InsertResult(inserted=False, message_id=int(hit["id"]))
                     # Enrich missing media/reply or repair garbled iOS26 base64 sender names if newer import resolves them
                     updates: list[str] = []
                     params: list[Any] = []
@@ -1688,7 +1741,7 @@ class VaultDB:
                 if self.get_setting("compact_archive_folder"):
                     self._conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('compact_pending','1')")
                 folder = self.get_setting("sync_folder").strip()
-                if folder:
+                if folder and not self.get_setting("sync_v2_id"):
                     self._conn.execute(
                         "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
                         (self._cleanup_key(Path(folder)), uuid.uuid4().hex),

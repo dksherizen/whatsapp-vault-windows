@@ -183,6 +183,13 @@ class VaultApp:
                         self.db, sf_path, refresh_ai_archive=ai_on
                     )
                     out["cloud_sync"] = creport.to_dict()
+                    if ai_on and self.db.get_setting("sync_v2_id") and creport.bundles_pulled:
+                        try:
+                            out["ai_archive"] = build_ai_archive(
+                                self.db, self.ai_archive_dir, full_rebuild=False, automatic=True
+                            ).to_dict()
+                        except Exception as exc:
+                            out["ai_archive_error"] = str(exc)
                 except Exception as exc:
                     out["cloud_sync_error"] = str(exc)
             else:
@@ -288,6 +295,8 @@ class VaultApp:
         return {"report": report.to_dict(), "hooks": hooks, "sync_filter": self.db.get_sync_filter()}
 
     def active_ai_archive_dir(self) -> Path:
+        if self.db.get_setting("sync_v2_id"):
+            return self.ai_archive_dir
         sync_folder = self.db.get_setting("sync_folder", "").strip()
         if sync_folder:
             return validate_sync_folder(self.db, Path(sync_folder)) / "ai-archive"
@@ -655,9 +664,13 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/usb/staged":
                 self._send_json({"staged": self.server.app.usb_manager.list_staged_backups()})
                 return
+            if path == "/api/sync/conflicts":
+                self._send_json({"conflicts": self.server.app.db.conflict_samples()})
+                return
             if path == "/api/sync/status":
                 app = self.server.app
                 self._send_json({
+                    "coverage": app.db.beta_coverage(),
                     "compact": compact_archive.status(app.db),
                     "cloud_sync": get_cloud_sync_status(app.db),
                     "ai_archive": get_ai_archive_status(app.db, app.ai_archive_dir),
@@ -719,6 +732,19 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Invalid Origin/Referer"}, status=HTTPStatus.FORBIDDEN)
             return
         if not self._is_authenticated():
+            # Windows can reset the connection before delivering the 401 if
+            # small POST bodies are left unread. Discard bounded bytes only.
+            self.close_connection = True
+            previous = self.connection.gettimeout()
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+                if 0 < length <= 16384:
+                    self.connection.settimeout(.25)
+                    self.rfile.read(length)
+            except (OSError, ValueError):
+                pass
+            finally:
+                self.connection.settimeout(previous)
             self._send_json({"error": "Unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
             return
 
@@ -1138,6 +1164,12 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/sync/config":
             if "sync_folder" in body:
                 new_folder = str(body.get("sync_folder") or "").strip()
+                if body.get("storage_v2") is True or app.db.get_setting("sync_v2_id"):
+                    from .cloud_sync import connect_beta
+                    connect_beta(app.db, new_folder)
+                    self._send_json({"cloud_sync": get_cloud_sync_status(app.db),
+                                     "ai_archive": get_ai_archive_status(app.db, app.ai_archive_dir)})
+                    return
                 prev_folder = app.db.get_setting("sync_folder", "").strip()
                 if new_folder:
                     p = validate_sync_folder(app.db, Path(new_folder))
@@ -1174,9 +1206,14 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             report = sync_with_shared_folder(
                 app.db, Path(sync_folder), refresh_ai_archive=ai_on
             )
+            warning = ""
             if ai_on:
-                build_ai_archive(app.db, app.ai_archive_dir, full_rebuild=False, automatic=True)
+                try:
+                    build_ai_archive(app.db, app.ai_archive_dir, full_rebuild=False, automatic=True)
+                except Exception:
+                    warning = "Messages synced locally. AI index refresh failed. Close open archive files and retry before sharing."
             self._send_json({
+                "ai_archive_warning": warning,
                 **compact_archive.refresh(app.db),
                 "report": report.to_dict(),
                 "cloud_sync": get_cloud_sync_status(app.db),
@@ -1219,6 +1256,11 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             status = get_cloud_sync_status(app.db)
             compact = compact_archive.refresh(app.db)
             warning = ""
+            if (app.ai_archive_dir / "INDEX.md").exists():
+                try:
+                    build_ai_archive(app.db, app.ai_archive_dir, full_rebuild=False, automatic=True)
+                except Exception:
+                    warning = "Privacy settings saved. The local AI index may still contain earlier chats. Refresh before sharing."
             if status["ai_cleanup_pending"]:
                 warning = (
                     "Privacy selection saved. Previously included chats may still be readable in the shared "
@@ -1242,7 +1284,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             local_rep = build_ai_archive(app.db, app.ai_archive_dir, full_rebuild=full)
             sync_rep = None
             sync_folder = app.db.get_setting("sync_folder", "").strip()
-            if sync_folder:
+            if sync_folder and not app.db.get_setting("sync_v2_id"):
                 report = refresh_shared_archive(app.db, Path(sync_folder), enabled=True, full_rebuild=full)
                 if not report:
                     raise RuntimeError("Local archive rebuilt. Shared privacy cleanup pending. Retry Sync Now.")

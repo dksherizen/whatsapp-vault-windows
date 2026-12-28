@@ -464,6 +464,9 @@ def build_ai_archive(
     target = Path(target_dir).expanduser()
     root = target.parent.resolve() / target.name
     _check_target(root)
+    # In 2.0 the automatic local AI view obeys the very same selection as exports.
+    if not portable and allowed_chat_ids is None and root == db.db_path.parent / "ai-archive":
+        allowed_chat_ids = db.get_effective_sync_chat_ids()
     with tempfile.TemporaryDirectory(prefix="wavault-csv-") as tmp:
         report = _build_archive(
             db, root, Path(tmp),
@@ -808,8 +811,20 @@ def create_ai_folder(
         media_bytes = _copy_originals(db, root, snapshot)
         if report.chats_total != len(ids) or scope != db.get_sync_filter():
             raise RuntimeError(stale)
-        _check_target(parent)
-        root.rename(destination)
+        # On Windows, a scanner or sync client may briefly hold an opened
+        # directory. Retry only a sharing error and never replace a destination.
+        for delay in (0, .03, .1, .2, .4):
+            if delay:
+                time.sleep(delay)
+            _check_target(parent)
+            if scope != db.get_sync_filter():
+                raise RuntimeError(stale)
+            try:
+                root.rename(destination)
+                break
+            except PermissionError:
+                if delay == .4:
+                    raise
     return {
         "target_dir": str(destination),
         "chats_total": report.chats_total,
@@ -824,6 +839,8 @@ def get_ai_archive_status(db: VaultDB, local_target: Path) -> dict[str, Any]:
     enabled = db.get_setting("ai_archive_enabled", "1") != "0"
     last_ts = None
     sync_folder = db.get_setting("sync_folder", "").strip()
+    if db.get_setting("sync_v2_id"):
+        sync_folder = ""
     active_dir = (Path(sync_folder) / "ai-archive") if sync_folder else local_target
     state_file = active_dir / ".ai-archive-state.json"
     months_total = 0

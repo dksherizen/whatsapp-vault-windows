@@ -19,6 +19,7 @@ import os
 import re
 import stat
 import time
+import threading
 import uuid
 import zlib
 from dataclasses import dataclass
@@ -79,7 +80,10 @@ def _atomic_write_bundle(target: Path, document: dict[str, Any]) -> None:
     try:
         with gzip.open(tmp, "xt", encoding="utf-8", compresslevel=6) as stream:
             json.dump(document, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        os.replace(tmp, target)
+        if os.name == "nt":
+            os.rename(tmp, target)  # Windows fails if the immutable destination exists.
+        else:
+            os.link(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -106,7 +110,24 @@ def _matches_sha(path: Path, sha: str) -> bool:
     return digest.hexdigest() == sha
 
 
+# Two local producers can address the same file. Serialize by digest locally,
+# then tolerate brief sharing violations from a provider or another process.
+_blob_locks = tuple(threading.Lock() for _ in range(256))
+
+
 def _copy_verified_blob(src: Path, dst: Path, sha: str, *, outgoing: bool = False) -> bool:
+    with _blob_locks[int(sha[:2], 16)]:
+        for delay in (0, .02, .05, .1, .2, .4):
+            if delay:
+                time.sleep(delay)
+            try:
+                return _copy_blob_once(src, dst, sha, outgoing=outgoing)
+            except PermissionError:
+                if delay == .4:
+                    raise
+
+
+def _copy_blob_once(src: Path, dst: Path, sha: str, *, outgoing: bool = False) -> bool:
     """Return True after a verified copy, False if already present."""
     if dst.is_file() and _matches_sha(dst, sha):
         return False
@@ -123,15 +144,69 @@ def _copy_verified_blob(src: Path, dst: Path, sha: str, *, outgoing: bool = Fals
                 writer.write(chunk)
         if digest.hexdigest() != sha:
             raise ValueError("Incorrect SHA-256 for sync attachment")
+        if os.name == "nt" and not dst.exists():
+            try:
+                os.rename(tmp, dst)
+                return True
+            except FileExistsError:
+                pass
+        if dst.is_file() and _matches_sha(dst, sha):
+            return False
         os.replace(tmp, dst)
         return True
     finally:
         tmp.unlink(missing_ok=True)
 
 
+MARKER = "Vault2-beta.id"
+
+
+def connect_beta(db: VaultDB, folder: str) -> None:
+    """Only pair dedicated roots. Never initialize a v1 archive or private vault."""
+    previous = db.get_setting("sync_folder")
+    if not folder:
+        db.set_settings({"sync_folder": "", "sync_v2_id": ""})
+        return
+    path = Path(folder).expanduser()
+    if not path.is_absolute() or not path.is_dir() or path.resolve() != path:
+        raise ValueError("Choose a connected, existing folder.")
+    if previous and Path(previous) != path:
+        raise ValueError("Switch to local only before changing locations.")
+    root = validate_sync_folder(db, path)
+    if os.environ.get("LOCALAPPDATA"):
+        stable = (Path(os.environ["LOCALAPPDATA"]) / "WhatsAppVault").resolve()
+        if root.is_relative_to(stable) or stable.is_relative_to(root):
+            raise ValueError("Keep beta sync outside the installed vault.")
+    if root.is_relative_to(db.db_path.parent):
+        raise ValueError("Keep cloud sync outside your private vault.")
+    marker = root / MARKER
+    if not marker.exists():
+        if any(root.iterdir()):
+            raise ValueError("Choose an empty folder or wait for the Vault 2 beta folder to finish syncing.")
+        with marker.open("x", encoding="ascii") as output:
+            output.write(uuid.uuid4().hex)
+    identity = read_identity(root)
+    if not previous:
+        db.reset_push_watermarks()
+    db.set_settings({"sync_folder": str(root), "sync_v2_id": identity})
+
+
+def read_identity(root: Path) -> str:
+    marker = root / MARKER
+    if marker.resolve() != marker or not marker.is_file() or marker.stat().st_size != 32:
+        raise ValueError("Wait for your cloud folder to finish syncing.")
+    identity = marker.read_text(encoding="ascii")
+    if not re.fullmatch("[0-9a-f]{32}", identity):
+        raise ValueError("Invalid Vault 2 folder identity.")
+    return identity
+
+
 def validate_sync_folder(db: VaultDB, folder: Path) -> Path:
     """Keep the shared mirror disjoint from private vault data, including through links."""
     root = Path(folder).expanduser().resolve()
+    identity = db.get_setting("sync_v2_id")
+    if identity and (root != Path(db.get_setting("sync_folder")) or read_identity(root) != identity):
+        raise ValueError("Cloud folder changed. Reconnect the original folder.")
     local = db.db_path.parent
     compact = db.get_setting("compact_archive_folder")
     if compact and (root.is_relative_to(compact) or Path(compact).is_relative_to(root)):
@@ -180,7 +255,7 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
             dst = _media_path(remote_media_dir, sha, rel)
             if _copy_verified_blob(src, dst, sha, outgoing=True):
                 media_copied += 1
-        except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError):
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError, ValueError):
             continue
         ready_shas.add(sha)
 
@@ -215,7 +290,7 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
 
     utc_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prefix = re.sub(r"[^a-zA-Z0-9._-]", "", machine_id)[:64] or "pc"
-    bundle_id = f"{prefix}-{utc_stamp}-{uuid.uuid4().hex[:8]}"
+    bundle_id = f"{prefix}-{utc_stamp}-{uuid.uuid4().hex}"
     bundle_doc = {
         "schema_version": 1,
         "bundle_id": bundle_id,
@@ -373,12 +448,13 @@ def pull_from_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
             try:
                 if _pull_media(db, remote_media_dir, media):
                     media_pulled += 1
-            except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError):
+            except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError, ValueError):
                 missing.add(media["sha256"])
 
         # Chat selection belongs to this PC. Even a remote title upgrade of
         # a generic local name could accidentally match a work keyword.
         local_titles = {}
+        local_ids = {}
         inserted_here = 0
         now = time.time()
         with db.bulk_write():
@@ -387,8 +463,9 @@ def pull_from_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
                 existing = db.get_chat_by_jid(jid) if selected else None
                 if existing:
                     local_titles[jid] = existing["title"]
+                    local_ids[jid] = existing["id"]
                     continue
-                db.upsert_chat(
+                local_ids[jid] = db.upsert_chat(
                     jid,
                     title=ch.get("title") or "",
                     is_group=bool(ch.get("is_group")),
@@ -423,6 +500,8 @@ def pull_from_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
                     reactions=msg.get("reactions") or [],
                     source=msg.get("source") or "cloud_sync",
                     sync_pushed_at=now,
+                    _prepared_chat_id=local_ids.get(jid),
+                    _incoming_bundle=bundle_id,
                     refresh_chat_stats=False,
                 )
                 if res.inserted:
@@ -485,6 +564,9 @@ def refresh_shared_archive(
     """Apply the current scope, retaining a retry if a saved change cannot be mirrored."""
     from .ai_archive import build_ai_archive
 
+    if db.get_setting("sync_v2_id"):
+        # Two independent PCs must never prune each other's generated views.
+        return None
     token = db.pending_archive_cleanup(sync_folder)
     if not enabled and not token:
         return None
@@ -535,10 +617,10 @@ def sync_with_shared_folder(
     pushed = push_to_shared_folder(db, sync_root)
 
     ai_written = 0
-    mirror_enabled = refresh_ai_archive and db.get_setting("ai_archive_enabled", "1") != "0"
+    mirror_enabled = not db.get_setting("sync_v2_id") and refresh_ai_archive and db.get_setting("ai_archive_enabled", "1") != "0"
     # The mirror is shared by all PCs. Rebuilding it from an incomplete pull
     # can prune another PC's rows before their attachment files have arrived.
-    if not pulled["bundles_pending"]:
+    if not pulled["bundles_pending"] and not db.get_setting("sync_v2_id"):
         ai_rep = refresh_shared_archive(db, sync_root, enabled=mirror_enabled)
         if ai_rep:
             ai_written = ai_rep.files_written
@@ -627,6 +709,7 @@ def get_cloud_sync_status(db: VaultDB) -> dict[str, Any]:
             remote_bundles = pending_remote_bundles = 0
 
     return {
+        "conflicts": db.sync_conflict_count(),
         "configured": configured,
         "ai_cleanup_pending": configured and bool(db.pending_archive_cleanup(Path(folder_str))),
         "sync_folder": folder_str,

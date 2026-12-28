@@ -77,7 +77,9 @@ def test_offline_filter_save_retries_on_reconnect_even_when_paused(tmp_path, pau
         assert not result["cloud_sync"]["ai_cleanup_pending"]
         assert "private plan" not in mirror_text(share)
         assert ("work plan" in mirror_text(share)) == (not paused)
-        assert "private plan" in mirror_text(app.config.data_dir)
+        # 2.0 scopes the live local AI view, even while automatic updates are paused.
+        assert "private plan" not in mirror_text(app.config.data_dir)
+        assert app.db._conn.execute("select count(*) from messages where body='private plan'").fetchone()[0]==1
         assert post("sync/now", {})["report"]["ai_archive_files_written"] == 0
 
 
@@ -102,6 +104,7 @@ def test_write_failure_reports_saved_scope_and_retries_cleanup(tmp_path, monkeyp
             assert "private plan" in mirror_text(share)
             retry = post("sync/now", {})
             assert retry["report"]["ai_cleanup_pending"]
+            assert retry["ai_archive_warning"] and "private filename" not in retry["ai_archive_warning"]
             assert app.db.list_sync_runs()[0]["status"] == "partial"
 
         assert not post("sync/now", {})["cloud_sync"]["ai_cleanup_pending"]

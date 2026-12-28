@@ -3,12 +3,49 @@
 from __future__ import annotations
 
 import argparse
+import os
+import threading
+import time
 import sys
 import webbrowser
 from pathlib import Path
 
 from .config import VaultConfig, default_data_dir
 from .server import VaultApp, VaultHTTPServer
+
+
+def _watch_desktop(server: VaultHTTPServer, pid: int | None) -> None:
+    """Stop accepting work when our native parent exits unexpectedly."""
+    if sys.platform != "win32" or not pid or pid != os.getppid():
+        return
+    import _winapi
+
+    # Keep a handle, not a polling loop over a potentially recycled process ID.
+    handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+    def wait_for_exit():
+        try:
+            if _winapi.WaitForSingleObject(handle, _winapi.INFINITE) == _winapi.WAIT_OBJECT_0:
+                server.app.usb_auto.stop.set()
+                server.shutdown()
+        finally:
+            _winapi.CloseHandle(handle)
+    threading.Thread(target=wait_for_exit, name="vault-desktop-lifetime", daemon=True).start()
+
+
+def _finish_writes(app: VaultApp) -> None:
+    """Let a started import or sync finish before closing its database."""
+    app.usb_auto.stop.set()
+    while True:
+        with app.request_lock, app.usb_auto.lock:
+            worker = app.enrich_manager.worker
+            if not app.active_posts and not (worker and worker.is_alive()):
+                try:
+                    app.usb_manager._check_idle()
+                except RuntimeError:
+                    pass
+                else:
+                    return
+        time.sleep(.2)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -51,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     app = VaultApp(cfg)
     app.updates.bind_desktop(args.desktop_pid)
     srv = VaultHTTPServer(app, host="127.0.0.1", port=cfg.port)
+    _watch_desktop(srv, args.desktop_pid)
     url = srv.launch_url
 
     if args.print_url_file:
@@ -67,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         srv.server_close()
+        if args.desktop_pid:
+            _finish_writes(app)
         app.close()
     return 42 if app.updates.installing else 0
 

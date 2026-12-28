@@ -16,7 +16,7 @@ def default_data_dir() -> Path:
     if sys.platform == "win32":
         local_app = os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE")
         if local_app:
-            return Path(local_app) / "WhatsAppVault"
+            return Path(local_app) / "WhatsAppVault-Beta2"
     return Path.home() / ".whatsapp-vault"
 
 

@@ -250,7 +250,10 @@ def test_live_and_shared_pages_repair_prune_and_link_without_copy(db, tmp_path, 
     archive.build_ai_archive(db, mirror, allowed_chat_ids=[])
     assert [p for p in mirror.glob("Chats/*/*")] == [user_notes]
     assert user_notes.read_bytes() == b"hand-written notes"
-    assert "Secret group" in (live / "INDEX.md").read_text(encoding="utf-8")
+    # Version 2 applies the outgoing selection to local AI access too.
+    assert_private_data_excluded(live)
+    assert "Office" in (live / "INDEX.md").read_text(encoding="utf-8")
+    assert db.get_chat_by_jid("personal@g.us")["title"]=="Secret group"
     assert "Office" not in (mirror / "INDEX.md").read_text(encoding="utf-8")
     assert_private_data_excluded(mirror)
 

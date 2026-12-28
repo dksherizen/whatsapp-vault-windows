@@ -23,9 +23,18 @@ namespace WhatsAppVaultLauncher
             SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
             Application.SetCompatibleTextRenderingDefault(false);
             // Reopening the desktop shortcut must not start a second USB watcher.
-            string root = Environment.GetEnvironmentVariable("WHATSAPP_VAULT_DATA_DIR");
-            if (String.IsNullOrWhiteSpace(root))
-                root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WhatsAppVault");
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WhatsAppVault-Beta2");
+            // The private test runner can only use a test profile inside its own build tree.
+            string demo = Environment.GetEnvironmentVariable("WV2_TEST_PROFILE");
+            if (!String.IsNullOrWhiteSpace(demo)) {
+                string allowed = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"build")) + Path.DirectorySeparatorChar;
+                string full = Path.GetFullPath(demo);
+                if (!full.StartsWith(allowed,StringComparison.OrdinalIgnoreCase) ||
+                    !Path.GetFileName(full).StartsWith("Demo",StringComparison.OrdinalIgnoreCase) ||
+                    !File.Exists(Path.Combine(full,".synthetic-vault"))) return;
+                root=full;
+            }
+            Environment.SetEnvironmentVariable("WHATSAPP_VAULT_DATA_DIR",root);
             string name = @"Local\WhatsAppVault-Open-" + Path.GetFullPath(root).TrimEnd('\\').ToUpperInvariant().GetHashCode().ToString("X8");
             bool first;
             using (var reopen = new EventWaitHandle(false, EventResetMode.AutoReset, name, out first))
@@ -58,7 +67,7 @@ namespace WhatsAppVaultLauncher
             string appDir = AppDomain.CurrentDomain.BaseDirectory;
             string urlFile = Path.Combine(Path.GetTempPath(), "whatsapp-vault-url-" + Guid.NewGuid().ToString("N") + ".txt");
 
-            MaybeNotifyMissingAppleDriver();
+
 
             try
             {
@@ -96,14 +105,14 @@ namespace WhatsAppVaultLauncher
                 using (var tray = new NotifyIcon())
                 {
                     tray.Icon = LoadTrayIcon();
-                    tray.Text = "WhatsApp Vault";
+                    tray.Text = "WhatsApp Vault 2.0 Beta";
                     tray.Visible = true;
 
                     var menu = new ContextMenuStrip();
                     menu.Items.Add("Open WhatsApp Vault", null, (s, e) => OpenAppWindow(_launchUrl));
                     menu.Items.Add("Check Apple USB Driver", null, (s, e) => ShowAppleDriverStatusDialog());
                     menu.Items.Add(new ToolStripSeparator());
-                    menu.Items.Add("Quit WhatsApp Vault", null, (s, e) =>
+                    menu.Items.Add("Quit Vault 2.0 Beta", null, (s, e) =>
                     {
                         tray.Visible = false;
                         StopBackend();
@@ -192,9 +201,7 @@ namespace WhatsAppVaultLauncher
         {
             if (IsAppleUsbDriverInstalled()) return;
 
-            string stateDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "WhatsAppVault");
+            string stateDir = Environment.GetEnvironmentVariable("WHATSAPP_VAULT_DATA_DIR");
             string marker = Path.Combine(stateDir, ".apple-driver-notice-shown");
             if (File.Exists(marker)) return;
 
@@ -273,9 +280,8 @@ namespace WhatsAppVaultLauncher
         {
             if (_desktop == null) _desktop = new Desktop(url);
             var window = _desktop.Window;
+            window.WindowState = System.Windows.WindowState.Maximized;
             window.Show();
-            if (window.WindowState == System.Windows.WindowState.Minimized)
-                window.WindowState = System.Windows.WindowState.Normal;
             window.Activate();
         }
 
