@@ -65,7 +65,7 @@
       <div class="sidebar-foot">
         <button id="update-open" class="theme-btn" type="button">Check for updates</button>
         <button id="theme-toggle" class="theme-btn" type="button">Dark mode</button>
-        <div class="foot-meta" id="sidebar-version">Offline · v1.11.2</div>
+        <div class="foot-meta" id="sidebar-version">Offline · v1.11.3</div>
       </div>
     </aside>
 
@@ -258,21 +258,26 @@
             </div>
 
             <div id="timeline-controls" class="timeline-controls hidden" role="group" aria-label="Browse message history">
-              <div class="history-links">
-                <button id="history-first" type="button" class="btn btn-ghost btn-xs">First</button>
-                <button id="history-older" type="button" class="btn btn-secondary btn-xs">← Older</button>
-              </div>
-              <label class="jump-date">
-                <span>Jump to</span>
+              <button id="history-first" type="button" class="btn btn-ghost btn-xs" title="Jump to the first message">↑ First</button>
+              <label class="jump-date" title="Jump to date">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18"/></svg>
+                <span id="history-day">Jump to date</span>
                 <input id="history-date" type="date" aria-label="Jump to messages on or after this date">
               </label>
-              <div class="history-links">
-                <button id="history-newer" type="button" class="btn btn-secondary btn-xs">Newer →</button>
-                <button id="history-latest" type="button" class="btn btn-ghost btn-xs">Latest</button>
-              </div>
+              <button id="history-latest" type="button" class="btn btn-ghost btn-xs" title="Jump to the latest message">Latest ↓</button>
             </div>
-            <div id="message-timeline" class="timeline" role="region" aria-label="Conversation history" tabindex="0">
-              <div class="empty-state">Select a chat to view its archived timeline.</div>
+            <div class="history-viewport">
+              <div id="message-timeline" class="timeline" role="region" aria-label="Conversation history" tabindex="0">
+                <div class="empty-state">Select a chat to view its archived timeline.</div>
+              </div>
+              <div id="history-status" role="status" class="history-status hidden"></div>
+              <input id="history-scrub" class="history-scrub hidden" type="range" min="0" max="1" value="0"
+                     aria-label="Drag to jump through the entire conversation" aria-orientation="vertical">
+              <output id="history-preview" class="history-preview hidden" for="history-scrub"></output>
+              <button id="history-retry" class="btn btn-secondary btn-sm history-status hidden" type="button">Try loading more messages again</button>
+              <button id="history-bottom" type="button" class="history-bottom hidden" aria-label="Jump to latest message" title="Jump to latest message">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
             </div>
           </div>
         </div>
@@ -659,7 +664,7 @@
               <div class="card-head">
                 <div>
                   <h2 id="ai-live-title">Live AI Archive</h2>
-                  <p class="card-desc">Give ChatGPT, Claude, Muse or another file reader access to this folder. Start with <code>INDEX.md</code> for recent chats, decisions and follow-ups.</p>
+                  <p class="card-desc">Ask your assistant to read <code>AGENTS.md</code> and open <code>INDEX.md</code>. Each chat’s <code>Media.md</code> lists attachments by month with the sender, message and a link to the original. Opening originals requires separate access.</p>
                 </div>
                 <span class="badge badge-safe" id="ai-status-badge">Enabled</span>
               </div>
@@ -728,78 +733,70 @@
             <details class="drawer-card" id="media-enrich-drawer">
               <summary class="drawer-summary">
                 <div>
-                  <strong>AI Media Reader (Docs, Voice Notes &amp; Photos)</strong>
-                  <span class="drawer-sub">Offline PDF/Word extraction + optional voice-note transcription &amp; photo OCR into <code>media_ai_text</code>.</span>
+                  <strong>Advanced</strong>
+                  <span class="drawer-sub">Optional voice note transcription and text extraction</span>
                 </div>
                 <div class="drawer-summary-right">
-                  <span class="badge badge-safe" id="enrich-status-badge">Ready</span>
+                  <span class="badge badge-safe hidden" id="enrich-status-badge"></span>
                   <span class="drawer-chevron" aria-hidden="true">&#9662;</span>
                 </div>
               </summary>
               <div class="drawer-body" id="media-enrich-card">
-                <div class="enrich-metrics-grid">
-                  <div class="enrich-tile">
-                    <div class="enrich-tile-label">Voice Notes</div>
-                    <div class="enrich-tile-val" id="enrich-voice-count">0 / 0</div>
-                    <div class="enrich-tile-sub" id="enrich-voice-sub">0 pending · .opus / .m4a</div>
-                  </div>
-                  <div class="enrich-tile">
-                    <div class="enrich-tile-label">Photos</div>
-                    <div class="enrich-tile-val" id="enrich-image-count">0 / 0</div>
-                    <div class="enrich-tile-sub" id="enrich-image-sub">0 pending · .jpg / .png</div>
-                  </div>
-                  <div class="enrich-tile">
-                    <div class="enrich-tile-label">Documents</div>
-                    <div class="enrich-tile-val" id="enrich-doc-count">0 / 0</div>
-                    <div class="enrich-tile-sub" id="enrich-doc-sub">0 pending · offline</div>
-                  </div>
-                </div>
-
-                <div id="enrich-scope-note" class="status-pill-bar" role="status">Loading saved media settings…</div>
-
-                <div class="toggle-row">
+                <p class="card-desc">Run these tools only if you want the words inside attachments to be searchable. Backup and indexing work without them. Your original files stay unchanged.</p>
+                <div class="enrich-options">
                   <label class="inline-check">
-                    <input id="enrich-local-only" type="checkbox" checked disabled aria-describedby="enrich-scope-note">
-                    <span>Local only (no API calls)</span>
+                    <input id="enrich-voice-enabled" type="checkbox" checked disabled>
+                    <span>Transcribe voice notes</span>
+                    <span id="enrich-voice-count" class="muted-text"></span>
                   </label>
                   <label class="inline-check">
                     <input id="enrich-docs-enabled" type="checkbox" checked disabled>
-                    <span>Docs &amp; PDFs (offline)</span>
+                    <span>Extract text from documents and PDFs</span>
+                    <span id="enrich-doc-count" class="muted-text"></span>
                   </label>
-                  <label class="inline-check">
-                    <input id="enrich-voice-enabled" type="checkbox" checked disabled>
-                    <span>Voice Notes</span>
-                  </label>
-                  <label class="inline-check">
+                  <label id="enrich-image-option" class="inline-check hidden">
                     <input id="enrich-images-enabled" type="checkbox" checked disabled>
-                    <span>Photos &amp; OCR</span>
+                    <span>Describe photos and read visible text</span>
+                    <span id="enrich-image-count" class="muted-text"></span>
                   </label>
                 </div>
-
-                <fieldset class="form-grid" id="enrich-provider-fields" aria-label="Optional API provider" disabled>
-                  <label class="field">
-                    <span>API Base URL</span>
-                    <input id="enrich-api-base" class="input" type="text" placeholder="https://api.openai.com/v1">
-                  </label>
-                  <label class="field">
-                    <span>API Key <span id="enrich-key-status" class="muted-text"></span></span>
-                    <input id="enrich-api-key" class="input" type="password" autocomplete="off" placeholder="Optional key (never synced)">
-                  </label>
-                  <label class="field">
-                    <span>Voice Model</span>
-                    <input id="enrich-voice-model" class="input" type="text" placeholder="whisper-1">
-                  </label>
-                  <label class="field">
-                    <span>Vision Model</span>
-                    <input id="enrich-vision-model" class="input" type="text" placeholder="gpt-4.1-mini">
-                  </label>
-                </fieldset>
+                <label class="inline-check">
+                  <input id="enrich-local-only" type="checkbox" checked disabled aria-describedby="enrich-scope-note">
+                  <span>Process on this PC only</span>
+                </label>
+                <div id="enrich-scope-note" class="status-pill-bar" role="status">Loading saved settings…</div>
+                <details class="quiet-details hidden" id="enrich-provider">
+                  <summary>Transcription and photo provider settings</summary>
+                  <div class="quiet-details-body stack-form">
+                    <fieldset class="form-grid" id="enrich-provider-fields" aria-label="Optional API provider" disabled>
+                      <label class="field">
+                        <span>API Base URL</span>
+                        <input id="enrich-api-base" class="input" type="text" placeholder="https://api.openai.com/v1">
+                      </label>
+                      <label class="field">
+                        <span>API Key <span id="enrich-key-status" class="muted-text"></span></span>
+                        <input id="enrich-api-key" class="input" type="password" autocomplete="off" placeholder="Stored locally, never synced">
+                      </label>
+                      <label class="field">
+                        <span>Voice Model</span>
+                        <input id="enrich-voice-model" class="input" type="text" placeholder="whisper-1">
+                      </label>
+                      <label class="field">
+                        <span>Vision Model</span>
+                        <input id="enrich-vision-model" class="input" type="text" placeholder="gpt-4.1-mini">
+                      </label>
+                    </fieldset>
+                    <div class="card-actions">
+                      <button id="enrich-clear-key-btn" class="btn btn-ghost btn-xs hidden" type="button">Clear saved key</button>
+                    </div>
+                  </div>
+                </details>
                 <div id="enrich-settings-warning" class="result-note error hidden" role="alert"></div>
 
-                <div class="progress-panel" id="enrich-progress-panel">
+                <div class="progress-panel hidden" id="enrich-progress-panel" role="status">
                   <div class="progress-head">
-                    <span id="enrich-progress-msg">Ready to enrich media.</span>
-                    <strong id="enrich-progress-pct">0%</strong>
+                    <span id="enrich-progress-msg"></span>
+                    <strong id="enrich-progress-pct"></strong>
                   </div>
                   <div class="progress-track">
                     <div id="enrich-progress-bar" class="progress-fill" style="width: 0%"></div>
@@ -807,10 +804,9 @@
                 </div>
 
                 <div class="card-actions">
-                  <button id="enrich-save-btn" class="btn btn-secondary btn-sm" type="button" disabled>Save Settings</button>
-                  <button id="enrich-start-btn" class="btn btn-primary btn-sm" type="button" disabled>Enrich Media</button>
+                  <button id="enrich-start-btn" class="btn btn-primary btn-sm" type="button" disabled>Run selected tools</button>
+                  <button id="enrich-save-btn" class="btn btn-secondary btn-sm" type="button" disabled>Save settings</button>
                   <button id="enrich-cancel-btn" class="btn btn-ghost btn-sm hidden" type="button">Cancel</button>
-                  <button id="enrich-clear-key-btn" class="btn btn-ghost btn-xs hidden" type="button">Clear Key</button>
                   <button id="enrich-reload-btn" class="btn btn-ghost btn-xs" type="button">Reload saved settings</button>
                 </div>
               </div>
@@ -868,7 +864,7 @@
               <div class="card-head">
                 <div>
                   <h2>Compact text archive</h2>
-                  <p class="card-desc">Save messages, captions and replies as CSVs with a single index. Attachments appear as [media]. After each import, Vault updates only changed files. Ask any assistant with folder access to read AGENTS.md first. CLAUDE.md points to the same guide.</p>
+                  <p class="card-desc">Save messages and a searchable list of attachments by chat, sender, date and type. Originals stay on this PC. Vault updates changed CSVs after each import. Ask your assistant to read <code>AGENTS.md</code> first.</p>
                 </div>
                 <span id="compact-badge" class="badge">Off</span>
               </div>

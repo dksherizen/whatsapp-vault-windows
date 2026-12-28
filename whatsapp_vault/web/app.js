@@ -56,28 +56,25 @@
     return (n / (1024 * 1024 * 1024)).toFixed(2) + " GB";
   }
 
+  const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+  const timeOfDay = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  const fullDate = new Intl.DateTimeFormat(undefined, {
+    month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
+  });
+
   function fmtDateShort(ts) {
     if (!ts) return "Never";
-    const d = new Date(Number(ts) * 1000);
-    return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    return shortDate.format(Number(ts) * 1000);
   }
 
   function fmtDateTime(ts) {
     if (!ts) return "Never";
-    const d = new Date(Number(ts) * 1000);
-    return d.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
+    return fullDate.format(Number(ts) * 1000);
   }
 
   function fmtTimeOnly(ts) {
     if (!ts) return "";
-    const d = new Date(Number(ts) * 1000);
-    return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    return timeOfDay.format(Number(ts) * 1000);
   }
 
   function fmtElapsed(seconds) {
@@ -491,87 +488,176 @@
   // ── Chats & FTS5 Search ──
 
   let chatListRequest = 0;
+  let chatFilterTimer = null;
+  let chatListQuery = "";
+  const chatRowHeight = 62;
+  const chatCount = new Intl.NumberFormat();
   let timelineRequest = 0;
   let searchRequest = 0;
   let searchCursor = null;
-  let pageStart = null;
-  let pageEnd = null;
+  let historyWindow = null;
+  let historyFrame = 0;
+  let scrubMarks = null;
 
   async function loadChats() {
+    clearTimeout(chatFilterTimer);
     const request = ++chatListRequest;
     try {
       const qs = new URLSearchParams({
         search: state.chatFilter,
         kind: state.chatKind,
+        limit: "all",
       });
       const data = await api("/api/chats?" + qs.toString());
       if (request !== chatListRequest) return;
       state.chats = data.chats || [];
-      renderChatList();
+      renderChatList(qs.toString());
       if (!state.activeChatId && state.chats.length > 0) {
         selectChat(state.chats[0].id);
       }
     } catch (err) {
-      showToast(err.message);
+      if (request === chatListRequest) showToast(err.message);
     }
   }
 
-  function renderChatList() {
+  function renderChatList(query) {
     const list = $("chat-list");
+    const offset = query === chatListQuery ? list.scrollTop : 0;
+    chatListQuery = query;
     if (!state.chats.length) {
       list.innerHTML = '<div class="empty-state">No archived chats match this filter.</div>';
       return;
     }
-    list.innerHTML = state.chats
-      .map((c) => {
-        const active = c.id === state.activeChatId ? " active" : "";
-        const groupTag = c.is_group ? " · Group" : "";
-        return (
-          '<button class="chat-row' + active + '" data-chat-id="' + c.id + '" type="button">' +
-          '<div class="avatar">' + esc(initials(c.title)) + "</div>" +
-          '<div style="min-width:0">' +
-          '<div class="chat-row-top">' +
-          '<span class="chat-row-title">' + esc(c.title) + "</span>" +
-          '<span class="chat-row-time">' + esc(c.last_message_ts ? fmtDateShort(c.last_message_ts) : "") + "</span>" +
-          "</div>" +
-          '<div class="chat-row-sub">' +
-          '<span class="chat-row-preview">' + esc(c.last_message_preview || ("No messages" + groupTag)) + "</span>" +
-          '<span class="count-pill">' + Number(c.message_count || 0).toLocaleString() + "</span>" +
-          "</div></div></button>"
-        );
-      })
-      .join("");
+    const rows = document.createElement("div");
+    rows.className = "chat-window";
+    rows.style.setProperty("--row-height", chatRowHeight + "px");
+    rows.style.height = state.chats.length * chatRowHeight + "px";
+    list.replaceChildren(rows);
+    list.scrollTop = offset;
+    renderChatWindow();
+  }
 
-    list.querySelectorAll(".chat-row").forEach((btn) => {
-      btn.addEventListener("click", () => selectChat(Number(btn.dataset.chatId)));
+  function renderChatRow(c, index) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "chat-row";
+    button.dataset.chatId = c.id;
+    button.dataset.index = index;
+    button.style.top = index * chatRowHeight + "px";
+    const time = new Date(c.last_message_ts * 1000);
+    const date = c.last_message_ts && Number.isFinite(time.getTime()) ? shortDate.format(time) : "";
+    const preview = c.last_message_preview || (c.is_group ? "No messages · Group" : "No messages");
+    button.innerHTML =
+      '<div class="avatar">' + esc(initials(c.title)) + "</div>" +
+      '<div style="min-width:0"><div class="chat-row-top">' +
+      '<span class="chat-row-title">' + esc(c.title) + "</span>" +
+      '<span class="chat-row-time">' + esc(date) + "</span></div>" +
+      '<div class="chat-row-sub"><span class="chat-row-preview">' + esc(preview) + "</span>" +
+      '<span class="count-pill">' + chatCount.format(c.message_count || 0) + "</span></div></div>";
+    return button;
+  }
+
+  function markActiveChatRow() {
+    for (const row of $("chat-list").querySelectorAll(".chat-row")) {
+      const active = Number(row.dataset.chatId) === state.activeChatId;
+      row.classList.toggle("active", active);
+      if (active) row.setAttribute("aria-current", "true");
+      else row.removeAttribute("aria-current");
+    }
+  }
+
+  function renderChatWindow() {
+    const list = $("chat-list");
+    const rows = list.firstElementChild;
+    if (!state.chats.length || !list.clientHeight) return;
+    // Keep a buffer on both sides and recycle only at eight-row boundaries.
+    const first = Math.floor(list.scrollTop / chatRowHeight / 8) * 8;
+    const start = Math.max(0, first - 8);
+    const end = Math.min(state.chats.length, first + Math.ceil(list.clientHeight / chatRowHeight) + 16);
+    if (rows.dataset.range === start + "-" + end) return;
+    rows.dataset.range = start + "-" + end;
+    // Preserve overlapping rows and the focused button even on a long scrollbar jump.
+    for (const row of Array.from(rows.children)) {
+      const index = Number(row.dataset.index);
+      if ((index < start || index >= end) && row !== document.activeElement) row.remove();
+    }
+    let next = rows.firstElementChild;
+    if (next && Number(next.dataset.index) < start) next = next.nextElementSibling;
+    for (let i = start; i < end; ++i) {
+      if (next && Number(next.dataset.index) === i) next = next.nextElementSibling;
+      else rows.insertBefore(renderChatRow(state.chats[i], i), next);
+    }
+    markActiveChatRow();
+  }
+
+  function bindChatList() {
+    const list = $("chat-list");
+    list.addEventListener("scroll", renderChatWindow, { passive: true });
+    new ResizeObserver(renderChatWindow).observe(list);
+    list.addEventListener("click", (e) => {
+      const row = e.target.closest(".chat-row");
+      if (row) selectChat(Number(row.dataset.chatId));
+    });
+    list.addEventListener("keydown", (e) => {
+      const index = e.target.dataset.index;
+      if (index === undefined) return;
+      let next;
+      if (e.key === "ArrowDown") next = Number(index) + 1;
+      else if (e.key === "ArrowUp") next = Number(index) - 1;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = state.chats.length - 1;
+      else return;
+      e.preventDefault();
+      if (next < 0 || next >= state.chats.length) return;
+      const top = next * chatRowHeight;
+      if (top < list.scrollTop) list.scrollTop = top;
+      else if (top + chatRowHeight + 12 > list.scrollTop + list.clientHeight) {
+        list.scrollTop = top + chatRowHeight + 12 - list.clientHeight;
+      }
+      renderChatWindow();
+      list.querySelector('[data-index="' + next + '"]').focus({ preventScroll: true });
     });
   }
 
-  async function selectChat(chatId, position = "latest", anchor = null) {
+  async function selectChat(chatId, position = "latest", anchor = null, fromScrub = false) {
     if (!chatId) return;
     const request = ++timelineRequest;
+    historyWindow = null;
+    const scrub = $("history-scrub");
+    if (!fromScrub) {
+      scrub.classList.add("hidden");
+      scrubMarks = null;
+    }
+    $("history-preview").classList.add("hidden");
+    $("history-bottom").classList.add("hidden");
+    $("history-status").classList.add("hidden");
+    $("history-retry").classList.add("hidden");
     const openedHit = position === "around" ? currentSearchHit : null;
     const switching = state.activeChatId !== chatId;
     state.activeChatId = chatId;
     closeExportDropdown();
     const timeline = $("message-timeline");
+    if (!fromScrub) timeline.classList.remove("whole-chat");
     const controls = $("timeline-controls");
     const title = $("active-chat-title");
     const meta = $("active-chat-meta");
     if (switching) {
-      renderChatList();
+      markActiveChatRow();
       title.textContent = "Opening conversation…";
       title.title = "";
       meta.textContent = "";
       if ($("fts-scope-chat").checked) runFtsSearch();
     }
     if (position !== "date") $("history-date").value = "";
-    controls.classList.add("hidden");
+    if (!fromScrub) controls.classList.add("hidden");
     $("chat-export-trigger").disabled = true;
     timeline.setAttribute("aria-busy", "true");
-    timeline.replaceChildren();
+    if (!fromScrub) timeline.replaceChildren();
     try {
-      const qs = new URLSearchParams({ position, media_only: state.mediaOnly ? "1" : "0" });
+      const qs = new URLSearchParams({
+        position: position === "jump" ? "around" : position,
+        media_only: state.mediaOnly ? "1" : "0", jumps: fromScrub ? "0" : "1",
+      });
       if (anchor) qs.set("anchor", String(anchor));
       if (position === "date") {
         // A date-only ISO string parses as UTC. Use the same local day as the dividers.
@@ -585,19 +671,32 @@
       title.title = ch.jid || "";
       meta.textContent = (ch.is_group ? "Group" : "Direct") + " · " +
         Number(ch.message_count || 0).toLocaleString() + " messages";
-      pageStart = msgs.length ? msgs[0].id : null;
-      pageEnd = msgs.length ? msgs[msgs.length - 1].id : null;
-      $("history-older").disabled = !data.has_older;
-      $("history-newer").disabled = !data.has_newer;
-      $("history-first").disabled = !data.has_older && msgs.length > 0;
-      $("history-latest").disabled = !data.has_newer && msgs.length > 0;
+      $("history-day").textContent = "Jump to date";
+      $("history-first").disabled = $("history-latest").disabled = false;
       controls.classList.remove("hidden");
       $("chat-export-trigger").disabled = false;
-      renderTimeline(ch, msgs);
-      if (position === "date" && !msgs.length) {
-        timeline.innerHTML = '<div class="empty-state">No messages on or after this date. Try an earlier date or choose Latest.</div>';
+      if (!msgs.length) {
+        timeline.innerHTML = position === "date"
+          ? '<div class="empty-state">No messages on or after this date. Try an earlier date or choose Latest.</div>'
+          : '<div class="empty-state">No messages match this view.</div>';
+        return;
       }
-      if (position === "around") {
+      const page = historyPage(ch, msgs);
+      timeline.replaceChildren(page.element);
+      if (!fromScrub) scrubMarks = data.jumps;
+      if (scrubMarks) {
+        scrub.max = scrubMarks.length - 1;
+        scrub.classList.remove("hidden");
+        timeline.classList.add("whole-chat");
+      }
+      historyWindow = {
+        chat: ch, media: state.mediaOnly, pages: [page], older: data.has_older, newer: data.has_newer,
+        jumps: scrubMarks, fetching: false, retry: null, bubbles: page.bubbles,
+      };
+      if (position === "jump") {
+        const target = $("message-" + anchor);
+        if (target) timeline.scrollTop += target.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 14;
+      } else if (position === "around") {
         const target = $("message-" + anchor);
         if (target && openedHit?.isConnected) {
           target.classList.add("matched");
@@ -608,8 +707,9 @@
           }
         }
       } else {
-        timeline.scrollTop = position === "latest" || position === "older" ? timeline.scrollHeight : 0;
+        timeline.scrollTop = position === "latest" ? timeline.scrollHeight : 0;
       }
+      scheduleHistory();
     } catch (err) {
       if (request !== timelineRequest) return;
       title.textContent = "Could not open conversation";
@@ -640,13 +740,9 @@
     return '<a class="media-doc" href="' + url + '" download="' + esc(name) + '">Document · ' + esc(name) + "</a>";
   }
 
-  function renderTimeline(chat, msgs) {
-    const el = $("message-timeline");
-    if (!msgs.length) {
-      el.innerHTML = '<div class="empty-state">No messages match this view.</div>';
-      return;
-    }
-
+  function historyPage(chat, msgs) {
+    const el = document.createElement("div");
+    el.className = "history-page";
     let html = "";
     let lastDay = "";
     for (const m of msgs) {
@@ -669,7 +765,7 @@
           "</div>"
         : "";
       html +=
-        '<article id="message-' + m.id + '" tabindex="-1" class="bubble ' + cls + '">' +
+        '<article id="message-' + m.id + '" data-ts="' + Number(m.timestamp) + '" tabindex="-1" class="bubble ' + cls + '">' +
         sender +
         reply +
         media +
@@ -681,13 +777,119 @@
     }
     el.innerHTML = html;
 
-    el.querySelectorAll(".media-img").forEach((img) => {
-      img.addEventListener("click", () => {
-        $("lightbox-img").src = img.dataset.full;
-        $("lightbox-cap").textContent = img.dataset.cap || "";
-        $("lightbox").classList.remove("hidden");
-      });
+    return {element: el, start: msgs[0].id, end: msgs[msgs.length - 1].id,
+            bubbles: Array.from(el.querySelectorAll(".bubble")), firstDay: el.firstElementChild, lastDay};
+  }
+
+  function syncScrubber(view, bubble, atBottom) {
+    if (!view.jumps || view.dragging) return;
+    const ts = Number(bubble.dataset.ts);
+    const id = Number(bubble.id.slice(8));
+    let lo = 0, hi = view.jumps.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      const [midId, midTime] = view.jumps[mid];
+      if (midTime < ts || (midTime === ts && midId <= id)) lo = mid;
+      else hi = mid;
+    }
+    const control = $("history-scrub");
+    control.value = atBottom ? control.max : lo;
+    control.setAttribute("aria-valuetext", fmtDateShort(view.jumps[control.value][1]));
+  }
+
+  function scheduleHistory() {
+    if (historyFrame) return;
+    historyFrame = requestAnimationFrame(() => {
+      historyFrame = 0;
+      const view = historyWindow;
+      const el = $("message-timeline");
+      if (!view || !el.clientHeight) return;
+      const top = el.scrollTop;
+      const bottom = el.scrollHeight - el.clientHeight - top;
+      $("history-first").disabled = !view.older && top <= 1;
+      $("history-latest").disabled = !view.newer && bottom <= 1;
+      $("history-bottom").classList.toggle("hidden", !view.newer && bottom < el.clientHeight);
+      // Keep the calendar on the visible day, even while crossing long gaps.
+      let lo = 0, hi = view.bubbles.length - 1;
+      const edge = el.getBoundingClientRect().top + 12;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (view.bubbles[mid].getBoundingClientRect().bottom <= edge) lo = mid + 1;
+        else hi = mid;
+      }
+      const day = fmtDateShort(view.bubbles[lo].dataset.ts);
+      if ($("history-day").textContent !== day) $("history-day").textContent = day;
+      syncScrubber(view, view.bubbles[lo], !view.newer && bottom <= 1);
+      if (view.fetching || view.retry) return;
+      const ahead = Math.max(900, el.clientHeight * 2);
+      if (view.older && top < ahead && (!view.newer || top <= bottom)) extendHistory(view, "older");
+      else if (view.newer && bottom < ahead) extendHistory(view, "newer");
     });
+  }
+
+  async function extendHistory(view, direction) {
+    const el = $("message-timeline");
+    const pages = view.pages;
+    const older = direction === "older";
+    const anchor = older ? pages[0].start : pages[pages.length - 1].end;
+    const qs = new URLSearchParams({position: direction, anchor, media_only: view.media ? "1" : "0"});
+    view.fetching = true;
+    el.setAttribute("aria-busy", "true");
+    const slow = setTimeout(() => {
+      if (historyWindow !== view) return;
+      $("history-status").textContent = older ? "Loading earlier messages…" : "Loading later messages…";
+      $("history-status").classList.remove("hidden");
+    }, 240);
+    try {
+      const data = await api("/api/chats/" + view.chat.id + "/timeline?" + qs.toString());
+      if (historyWindow !== view) return;
+      // A fast reversal can leave the reader at the other end during a fetch.
+      const distance = older ? el.scrollTop : el.scrollHeight - el.clientHeight - el.scrollTop;
+      if (!el.clientHeight || distance > Math.max(1800, el.clientHeight * 4)) return;
+      view[direction] = data.messages.length > 0 && data["has_" + direction];
+      if (!data.messages.length) return;
+      const page = historyPage(view.chat, data.messages);
+      // Preserve a retained message's screen coordinate across both insertion
+      // and eviction. Reusing the existing nodes also preserves media playback.
+      const marker = older ? pages[0].element.querySelector(".bubble") : pages[pages.length - 1].element.lastElementChild;
+      const before = marker.getBoundingClientRect().top;
+      if (older) {
+        pages.unshift(page);
+        el.prepend(page.element);
+      } else {
+        pages.push(page);
+        el.append(page.element);
+      }
+      if (pages.length > 5) {
+        const removed = older ? pages.pop() : pages.shift();
+        if (removed.element.contains(document.activeElement)) el.focus({preventScroll: true});
+        removed.element.remove();
+        view[older ? "newer" : "older"] = true;
+      }
+      // A day can span multiple pages. Hide only its repeated headers.
+      view.bubbles = [];
+      let lastDay = "";
+      for (const part of pages) {
+        part.firstDay.hidden = part.firstDay.textContent === lastDay;
+        lastDay = part.lastDay;
+        view.bubbles.push(...part.bubbles);
+      }
+      const shift = marker.getBoundingClientRect().top - before;
+      if (shift) el.scrollTop += shift;
+    } catch (err) {
+      if (historyWindow !== view) return;
+      view.retry = direction;
+      $("history-retry").classList.remove("hidden");
+      showToast(err.message);
+    } finally {
+      clearTimeout(slow);
+      if (historyWindow === view) {
+        view.fetching = false;
+        $("history-status").classList.add("hidden");
+        el.setAttribute("aria-busy", "false");
+        scheduleHistory();
+      }
+    }
   }
 
   let currentSearchHit = null;
@@ -2547,6 +2749,15 @@
   let enrichBusy = false;
   let enrichRunning = false;
   let enrichWorkOnly = false;
+  let localTranscriptionAvailable = false;
+
+  function selectedMediaKinds() {
+    const kinds = [];
+    if ($("enrich-voice-enabled").checked) kinds.push("voice");
+    if ($("enrich-docs-enabled").checked) kinds.push("document");
+    if (!$("enrich-local-only").checked && $("enrich-images-enabled").checked) kinds.push("image");
+    return kinds;
+  }
 
   function updateEnrichControls() {
     const blocked = enrichBusy || !enrichRevision;
@@ -2555,17 +2766,28 @@
     $("enrich-docs-enabled").disabled = blocked;
     $("enrich-voice-enabled").disabled = blocked;
     $("enrich-images-enabled").disabled = blocked || local;
+    $("enrich-image-option").classList.toggle("hidden", local);
+    $("enrich-provider").classList.toggle("hidden", local);
     $("enrich-provider-fields").disabled = blocked || local;
     $("enrich-save-btn").disabled = blocked;
     $("enrich-clear-key-btn").disabled = blocked;
-    $("enrich-start-btn").disabled = blocked || enrichRunning;
+    const kinds = selectedMediaKinds();
+    const usesProvider = !local && (kinds.includes("voice") || kinds.includes("image"));
+    $("enrich-start-btn").disabled = blocked || enrichRunning || !kinds.length;
+    $("enrich-start-btn").textContent = usesProvider ? "Review and run…" : "Run selected tools";
     $("enrich-reload-btn").disabled = enrichBusy;
-    const mode = local
-      ? "No API calls or model downloads. Documents are read here. Voice notes require faster-whisper and its cached base model. Photos are skipped."
-      : "Starting sends enabled photos and voice notes to the configured API when available. Documents stay local. Keys are stored in this vault.";
     const workOnly = state.savedScope ? state.savedScope.mode === "selected" : enrichWorkOnly;
-    $("enrich-scope-note").textContent = (workOnly ? "Selected work chats only. " : "All chats included. ") +
-      mode + (enrichRunning ? " Save changes to stop pending uploads. Requests already sent cannot be recalled." : "");
+    const note = [workOnly ? "Selected work chats only." : "All chats included."];
+    if (enrichRunning) {
+      note.push("Cancel to stop pending work. Requests already sent cannot be recalled.");
+    } else if (usesProvider) {
+      note.push("Voice notes and photos you select may be sent to your provider. Charges may apply. Documents stay on this PC.");
+    } else if (local && kinds.includes("voice")) {
+      note.push(localTranscriptionAvailable
+        ? "Offline transcription requires the base model already on this PC."
+        : "Vault will skip voice notes on this PC until faster-whisper and its base model are installed.");
+    }
+    $("enrich-scope-note").textContent = note.join(" ");
   }
 
   function requireEnrichReload() {
@@ -2578,17 +2800,13 @@
 
   function renderEnrichState(st, populateInputs) {
     const counts = st.counts || {};
-    const v = counts.voice || { total: 0, enriched: 0, pending: 0 };
-    const im = counts.image || { total: 0, enriched: 0, pending: 0 };
-    const doc = counts.document || { total: 0, enriched: 0, pending: 0 };
-
-    $("enrich-voice-count").textContent = v.enriched + " / " + v.total;
-    $("enrich-voice-sub").textContent =
-      v.pending + " pending · " + (st.local_whisper_available ? "faster-whisper installed" : ".opus / .m4a");
-    $("enrich-image-count").textContent = im.enriched + " / " + im.total;
-    $("enrich-image-sub").textContent = im.pending + " pending · .jpg / .png";
-    $("enrich-doc-count").textContent = doc.enriched + " / " + doc.total;
-    $("enrich-doc-sub").textContent = doc.pending + " pending · offline";
+    localTranscriptionAvailable = Boolean(st.local_whisper_available);
+    const done = (kind) => kind?.total
+      ? kind.enriched.toLocaleString() + " of " + kind.total.toLocaleString() + " done"
+      : "No files";
+    $("enrich-voice-count").textContent = done(counts.voice);
+    $("enrich-image-count").textContent = done(counts.image);
+    $("enrich-doc-count").textContent = done(counts.document);
 
     const badge = $("enrich-status-badge");
     const statusStr = String(st.status || "idle").toLowerCase();
@@ -2601,6 +2819,7 @@
     };
     badge.textContent = statusMap[statusStr] || statusStr;
     badge.className = "badge " + (statusStr === "error" ? "badge-warn" : "badge-safe");
+    badge.classList.toggle("hidden", statusStr === "idle");
 
     enrichWorkOnly = Boolean(st.work_only_enforced);
     const cfg = st.config || {};
@@ -2621,7 +2840,8 @@
       requireEnrichReload();
     }
 
-    $("enrich-progress-msg").textContent = st.message || "Ready to enrich media.";
+    $("enrich-progress-panel").classList.toggle("hidden", statusStr === "idle");
+    $("enrich-progress-msg").textContent = statusStr === "idle" ? "" : st.message || "";
     const pct = Number(st.percent || 0);
     $("enrich-progress-pct").textContent = Math.round(pct) + "%";
     $("enrich-progress-bar").style.width = Math.max(0, Math.min(100, pct)) + "%";
@@ -2672,6 +2892,22 @@
   async function applyEnrichAction(action) {
     if (enrichBusy || (action !== "reload" && !enrichRevision)) return;
     if (action === "start" && (enrichRunning || pendingScope())) return;
+    const kinds = selectedMediaKinds();
+    if (action === "start") {
+      if (!kinds.length) return;
+      const uploads = [];
+      if (kinds.includes("voice")) uploads.push("voice notes");
+      if (kinds.includes("image")) uploads.push("photos");
+      if (!$("enrich-local-only").checked && uploads.length) {
+        const address = $("enrich-api-base").value.trim() || $("enrich-api-base").placeholder;
+        let host;
+        try { host = new URL(address).host; }
+        catch { return showToast("Review the provider address first."); }
+        const scope = state.savedScope?.mode === "selected" ? "selected work chats" : "all chats";
+        if (!window.confirm("Allow Vault to send pending " + uploads.join(" and ") +
+          " from " + scope + " to " + host + " for processing? Charges may apply.")) return;
+      }
+    }
     ++enrichRequest;
     enrichBusy = true;
     updateEnrichControls();
@@ -2681,7 +2917,7 @@
         st = await api("/api/enrich/status");
       } else if (action === "start") {
         // Validate both the privacy selection and the form before changing either.
-        st = await postWithScope("/api/enrich/start", { config: collectEnrichConfigPayload() });
+        st = await postWithScope("/api/enrich/start", { kinds, config: collectEnrichConfigPayload() });
       } else {
         const payload = action === "clear"
           ? { clear_api_key: true, expected_revision: enrichRevision }
@@ -2691,8 +2927,8 @@
       }
       renderEnrichState(st, true);
       showToast({
-        reload: "Reloaded saved media settings.", start: "Started AI Media Reader.",
-        clear: "Cleared saved API key.", save: "Saved AI Media Reader settings.",
+        reload: "Reloaded saved media settings.", start: "Started the selected tools.",
+        clear: "Cleared saved API key.", save: "Saved media settings.",
       }[action]);
     } catch (err) {
       if (err.status === 409 && err.message.startsWith("Media settings changed")) requireEnrichReload();
@@ -2776,7 +3012,7 @@
         Number(ai.messages_indexed || 0).toLocaleString() +
         " messages · " +
         Number(ai.chats_indexed || 0).toLocaleString() +
-        " chats";
+        " chats" + (ai.media_indexed == null ? "" : " · " + Number(ai.media_indexed).toLocaleString() + " attachment links");
       $("ai-last-ts").textContent = ai.last_updated_ts ? fmtDateTime(ai.last_updated_ts) : "Not yet generated";
       if (ai.refresh_interrupted) {
         $("ai-counts").textContent = "Update incomplete";
@@ -2806,7 +3042,8 @@
     $("compact-result").textContent = compact.pending
       ? "Older chats may still be visible. Reconnect the folder and choose Update Now."
       : last.updated_at ? Number(last.messages).toLocaleString() + " messages in " + last.csv_files +
-        " CSVs · " + last.written + " files written · " + fmtDateTime(last.updated_at) : "";
+        " CSVs · " + (last.media_references ? Number(last.media_references).toLocaleString() + " attachment entries · " : "") +
+        last.written + " files written · " + fmtDateTime(last.updated_at) : "";
     $("compact-hint").textContent = folder
       ? "Your desktop sync app handles uploads. Disconnect stops future updates and leaves existing files in place."
       : "Paste a full path to a new or empty folder in Google Drive, OneDrive, Dropbox or another synced location. Anyone with folder access can read these messages.";
@@ -3161,9 +3398,12 @@
     });
 
     // Chat filters
+    bindChatList();
     $("chat-filter-input").addEventListener("input", (e) => {
       state.chatFilter = e.target.value;
-      loadChats();
+      ++chatListRequest;
+      clearTimeout(chatFilterTimer);
+      chatFilterTimer = setTimeout(loadChats, 100);
     });
     document.querySelectorAll("#view-chats .chat-list-pane .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -3185,8 +3425,47 @@
       });
     });
 
-    $("history-older").addEventListener("click", () => selectChat(state.activeChatId, "older", pageStart));
-    $("history-newer").addEventListener("click", () => selectChat(state.activeChatId, "newer", pageEnd));
+    const history = $("message-timeline");
+    const scrub = $("history-scrub");
+    const preview = $("history-preview");
+    scrub.addEventListener("input", () => {
+      if (!scrubMarks) return;
+      if (historyWindow) historyWindow.dragging = true;
+      const date = fmtDateShort(scrubMarks[scrub.value][1]);
+      scrub.setAttribute("aria-valuetext", date);
+      preview.textContent = date;
+      preview.style.top = 24 + (scrub.clientHeight - 40) * scrub.value / scrub.max + "px";
+      preview.classList.remove("hidden");
+    });
+    scrub.addEventListener("change", () => {
+      if (!scrubMarks) return;
+      const position = scrub.value === "0" ? "first" : scrub.value === scrub.max ? "latest" : "jump";
+      selectChat(state.activeChatId, position, position === "jump" ? scrubMarks[scrub.value][0] : null, true);
+    });
+    function endScrub() {
+      if (historyWindow) historyWindow.dragging = false;
+      preview.classList.add("hidden");
+      scheduleHistory();
+    }
+    scrub.addEventListener("pointercancel", endScrub);
+    scrub.addEventListener("pointerup", endScrub);
+    scrub.addEventListener("blur", endScrub);
+    history.addEventListener("scroll", scheduleHistory, {passive: true});
+    new ResizeObserver(scheduleHistory).observe(history);
+    history.addEventListener("click", (event) => {
+      const img = event.target.closest(".media-img");
+      if (!img) return;
+      $("lightbox-img").src = img.dataset.full;
+      $("lightbox-cap").textContent = img.dataset.cap || "";
+      $("lightbox").classList.remove("hidden");
+    });
+    $("history-retry").addEventListener("click", () => {
+      if (!historyWindow?.retry) return;
+      historyWindow.retry = null;
+      $("history-retry").classList.add("hidden");
+      scheduleHistory();
+    });
+    $("history-bottom").addEventListener("click", () => selectChat(state.activeChatId));
     $("history-first").addEventListener("click", () => selectChat(state.activeChatId, "first"));
     $("history-latest").addEventListener("click", () => selectChat(state.activeChatId));
     $("history-date").addEventListener("change", (e) => {
@@ -3480,7 +3759,9 @@
       setSubtab("privacy");
       document.querySelector('[data-subtab="privacy"]').focus();
     });
-    $("enrich-local-only").addEventListener("change", updateEnrichControls);
+    for (const id of ["enrich-local-only", "enrich-docs-enabled", "enrich-voice-enabled", "enrich-images-enabled"]) {
+      $(id).addEventListener("change", updateEnrichControls);
+    }
     $("enrich-save-btn").addEventListener("click", () => applyEnrichAction("save"));
     $("enrich-start-btn").addEventListener("click", () => applyEnrichAction("start"));
     $("enrich-cancel-btn").addEventListener("click", cancelEnrichMedia);

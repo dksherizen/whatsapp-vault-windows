@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
-from .attachment_names import confirmed_name
+from .attachment_names import basename, confirmed_name
 from .media import MediaStore, StoredMedia, base_media_type, valid_media_path
 from .search import search_rows, search_terms
 
@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_id, timestamp, id);
 CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(timestamp);
 CREATE INDEX IF NOT EXISTS idx_messages_media ON messages(media_sha256) WHERE media_sha256 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_media_timeline ON messages(chat_id, timestamp, id) WHERE media_sha256 IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_unpushed ON messages(sync_pushed_at) WHERE sync_pushed_at IS NULL;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
@@ -392,6 +393,18 @@ def _archive_tracking_sql() -> str:
                 else:
                     sql += touch("chat_id", "timestamp", f"FROM messages WHERE media_sha256={side}.sha256")
             sql += " END;\n"
+    # Separate triggers also cover existing vaults with the older UPDATE
+    # triggers. A name can be shared by attachments in several months.
+    sql += f"""
+        CREATE TRIGGER IF NOT EXISTS archive_media_name AFTER UPDATE OF original_name ON media
+        WHEN old.original_name IS NOT new.original_name BEGIN
+            {touch("chat_id", "timestamp", "FROM messages WHERE media_sha256=new.sha256")}
+        END;
+        CREATE TRIGGER IF NOT EXISTS archive_message_source AFTER UPDATE OF source ON messages
+        WHEN old.source IS NOT new.source AND new.media_sha256 IS NOT NULL BEGIN
+            {touch("new.chat_id", "new.timestamp")}
+        END;
+    """
     return sql
 
 
@@ -1145,12 +1158,14 @@ class VaultDB:
                     "SELECT v.chat_id,v.month,v.revision FROM archive_versions v JOIN selected_chats s ON v.chat_id=s.id"
                 ):
                     revisions.setdefault(month, {})[str(cid)] = revision
+            jids = {c["id"]: c["jid"] for c in chats}
             message_sql = """
-                SELECT m.id, m.chat_id, m.timestamp, m.external_id, m.sender_name,
+                SELECT m.id, m.chat_id, m.timestamp, m.external_id, m.sender_name, m.source,
                        m.from_me, m.body, m.media_caption, m.message_type,
                        m.reply_preview, m.reactions_json, m.media_sha256,
                        parent.sender_name AS reply_sender, parent.from_me AS reply_from_me,
                        md.rel_path AS media_rel_path, md.mime_type AS media_mime_type, md.size_bytes AS media_size_bytes,
+                       md.original_name AS media_original_name,
                        me.kind, me.status, me.summary, me.transcript, me.extracted_text
                 FROM messages m
                 JOIN selected_chats sc ON sc.id = m.chat_id
@@ -1179,8 +1194,15 @@ class VaultDB:
                     rows.row_factory = None
                     for record in rows:
                         row = dict(zip(names, record))
-                        if allowed_chat_ids is not None and row["media_sha256"]:
-                            row["media_mime_type"] = base_media_type(row["media_mime_type"])
+                        if row["media_sha256"]:
+                            original = row["media_original_name"] or ""
+                            if allowed_chat_ids is None:
+                                row["media_original_name"] = basename(original)
+                            else:
+                                row["media_mime_type"] = base_media_type(row["media_mime_type"])
+                                row["media_original_name"] = confirmed_name(
+                                    original, jids[row["chat_id"]], row
+                                ) or ""
                         yield row
 
             def chat_times(cid):
@@ -1212,6 +1234,7 @@ class VaultDB:
         anchor: Optional[int] = None,
         date_from: Optional[float] = None,
         limit: int = 100,
+        include_jumps: bool = False,
     ) -> dict[str, Any]:
         """Seek on (timestamp, id) so ties and newly imported rows don't shift pages."""
         limit = max(1, min(500, limit))
@@ -1252,11 +1275,30 @@ class VaultDB:
                 ).fetchone() is not None
 
             self.display_senders(page)
-            return {
+            result = {
                 "messages": page,
                 "has_older": bool(page) and has_more(page[0], "<"),
                 "has_newer": bool(page) and has_more(page[-1], ">"),
             }
+            if include_jumps and page and (result["has_older"] or result["has_newer"]):
+                # A compact whole-conversation scrollbar for long threads. Seek
+                # to an actual ID even if hundreds of timestamps are identical.
+                media = "AND media_sha256 IS NOT NULL" if media_only else ""
+                marks = self._conn.execute(f"""
+                    SELECT id, timestamp FROM (
+                        SELECT id, timestamp, row_number() OVER (ORDER BY timestamp, id) AS n
+                        FROM messages WHERE chat_id=? {media}
+                    ) WHERE n % 25 = 1 ORDER BY n
+                """, (chat_id,)).fetchall()
+                if len(marks) > 20:
+                    end = self._conn.execute(f"""
+                        SELECT id, timestamp FROM messages WHERE chat_id=? {media}
+                        ORDER BY timestamp DESC, id DESC LIMIT 1
+                    """, (chat_id,)).fetchone()
+                    if end["id"] != marks[-1]["id"]:
+                        marks.append(end)
+                    result["jumps"] = [tuple(mark) for mark in marks]
+            return result
 
     def search_messages(
         self,

@@ -589,11 +589,17 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 search = (qs.get("search") or [""])[0]
                 kind = (qs.get("kind") or ["all"])[0]
                 raw_limit = (qs.get("limit") or ["5000"])[0]
-                try:
-                    limit = int(raw_limit)
-                except ValueError:
-                    limit = 5000
-                chats = self.server.app.db.list_chats(search=search, kind=kind, limit=limit)
+                if raw_limit == "all":
+                    # The scrolling sidebar needs the full range, but only row summaries.
+                    fields = ("id", "title", "last_message_preview", "last_message_ts", "is_group", "message_count")
+                    chats = self.server.app.db.list_chats(search=search, kind=kind, limit=None)
+                    chats = [{k: chat[k] for k in fields} for chat in chats]
+                else:
+                    try:
+                        limit = int(raw_limit)
+                    except ValueError:
+                        limit = 5000
+                    chats = self.server.app.db.list_chats(search=search, kind=kind, limit=limit)
                 self._send_json({"chats": chats})
                 return
             if path.startswith("/api/chats/") and path.endswith(("/messages", "/timeline")):
@@ -615,6 +621,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                             cid, media_only=media_only, position=qs.get("position", ["latest"])[0],
                             anchor=int(qs["anchor"][0]) if "anchor" in qs else None,
                             date_from=date, limit=int(qs.get("limit", ["100"])[0]),
+                            include_jumps=qs.get("jumps") == ["1"],
                         )
                         self._send_json({"chat": chat, **page})
                         return

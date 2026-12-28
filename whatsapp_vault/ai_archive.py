@@ -183,9 +183,11 @@ class _Snapshot:
 class _MessageFiles:
     """Spool every view with one shared buffer budget and one source cursor."""
 
-    def __init__(self, scratch: Path, snapshot: _Snapshot | None) -> None:
+    def __init__(self, scratch: Path, snapshot: _Snapshot | None, *, indexed: bool) -> None:
         self.scratch = scratch
         self.snapshot = snapshot
+        self.indexed = indexed
+        self.media_month: dict[int, str] = {}
         self.media_root = "../../../media" if snapshot is None else (
             "../../media" if snapshot.include_media else None
         )
@@ -210,7 +212,11 @@ class _MessageFiles:
 
     def add_media(self, chat: dict, row: list[Any], message: dict) -> None:
         page = f"Chats/{chat['slug']}/Media.md"
-        entry = md.media_entry(row, message, self.media_root)
+        entry = md.media_entry(row, message, self.media_root, indexed=self.indexed)
+        month = row[0][:7]
+        if self.indexed and self.media_month.get(chat["chat_id"]) != month:
+            entry = f"## {month}\n\n" + entry
+            self.media_month[chat["chat_id"]] = month
         header = md.media_header(chat["chat_name"]).encode() if page not in self.paths else b""
         self._append(page, entry.encode(), header)
         if self.pending_bytes >= _CSV_BUFFER_BYTES:
@@ -323,7 +329,7 @@ def _collect_rows(
                 "chat_type": "group" if chat["is_group"] else "direct",
                 "slug": slugs[cid], "folder_path": f"by-chat/{slugs[cid]}",
                 "message_count": 0, "media_count": 0, "first_iso": "", "last_iso": "",
-                "months": set(), "participants": set(),
+                "months": set(), "media_months": {}, "participants": set(),
             }
         by_id = {chat["id"]: chat for chat in chats}
         additions = plan.prepare(stats, versions)
@@ -534,7 +540,10 @@ def _build_archive(
     # An iterator must survive a repair pass without silently becoming empty.
     if allowed_chat_ids is not None:
         allowed_chat_ids = tuple(allowed_chat_ids)
-    files = _MessageFiles(scratch, snapshot)
+    # Full ZIP bundles keep the original, strictly verified Markdown layout.
+    # Live, shared and standalone assistant folders use the new media catalog.
+    indexed = not portable or snapshot is not None
+    files = _MessageFiles(scratch, snapshot, indexed=indexed)
     rows = _collect_rows(db, allowed_chat_ids, files, reuse, progress)
     if progress:
         progress("Verifying previously saved AI archive pages…")
@@ -543,7 +552,7 @@ def _build_archive(
     if reuse and not all(verified(path, digest) for path, digest in reuse.reused.items()):
         for path in files.paths.values():
             path.unlink(missing_ok=True)
-        files = _MessageFiles(scratch, snapshot)
+        files = _MessageFiles(scratch, snapshot, indexed=indexed)
         reuse = ArchiveReuse("", {}, is_filtered)
         rows = _collect_rows(db, allowed_chat_ids, files, reuse, progress)
     if reuse:
@@ -570,7 +579,9 @@ def _build_archive(
             monthly_paths.append(rel)
 
         folder = f"Chats/{st['slug']}"
-        write_if_changed(f"{folder}/INDEX.md", md.chat_index(st["chat_name"], c_months, st["media_count"]))
+        write_if_changed(f"{folder}/INDEX.md", md.chat_index(
+            st["chat_name"], c_months, st["media_count"], st["media_months"] if indexed else None,
+        ))
         chats_index_rows.append([
             cid,
             st["chat_name"],
@@ -600,17 +611,23 @@ def _build_archive(
             "markdown_files": [f"{folder}/{month}.md" for month in c_months],
             "media_index": f"{folder}/Media.md" if st["media_count"] else "",
         })
+        if indexed:
+            chats_manifest[-1]["media_months"] = st["media_months"]
 
     # 3. Write chats_index.csv and months_index.csv
     write_if_changed("chats_index.csv", _render_csv(CHATS_INDEX_COLUMNS, chats_index_rows))
     write_if_changed("months_index.csv", _render_csv(MONTHS_INDEX_COLUMNS, months_index_rows))
 
-    # Preserve a user's own Claude instructions on upgrade. Snapshots and ZIPs
+    # Preserve a user's own instructions on upgrade. Snapshots and ZIPs
     # always start empty and receive only Vault's static instructions.
-    guide = root / "CLAUDE.md"
-    _check_target(guide)
-    if not guide.exists() or _file_digest(guide) == hashlib.sha256(md.CLAUDE_GUIDE.encode()).hexdigest():
-        write_if_changed("CLAUDE.md", md.CLAUDE_GUIDE)
+    guides = {"CLAUDE.md": md.CLAUDE_GUIDE}
+    if indexed:
+        guides["AGENTS.md"] = md.AGENTS_GUIDE
+    for name, text in guides.items():
+        guide = root / name
+        _check_target(guide)
+        if not guide.exists() or _file_digest(guide) == hashlib.sha256(text.encode()).hexdigest():
+            write_if_changed(name, text)
 
     # 4. Write index.json
     # Repeated refreshes should not churn cloud indexes just because a
@@ -648,6 +665,8 @@ def _build_archive(
         "months": months_manifest,
         "chats": chats_manifest,
     }
+    if "AGENTS.md" in new_hashes:
+        index_doc["attachment_guide"] = "AGENTS.md"
     write_if_changed("index.json", json.dumps(index_doc, ensure_ascii=False, indent=2) + "\n")
 
     write_if_changed("INDEX.md", md.archive_index(index_doc, live=not portable and snapshot is None))
@@ -692,6 +711,7 @@ def _build_archive(
         "months_total": len(months_sorted),
         "chats_total": len(chat_stats),
         "messages_indexed": messages_indexed,
+        "media_indexed": total_media_refs,
         "file_hashes": new_hashes,
     }
     if state_payload != previous:
@@ -809,6 +829,7 @@ def get_ai_archive_status(db: VaultDB, local_target: Path) -> dict[str, Any]:
     months_total = 0
     chats_total = 0
     messages_indexed = 0
+    media_indexed = None
     # An offline or access-restricted share must not obscure local settings.
     index_exists = False
     interrupted = False
@@ -822,6 +843,8 @@ def get_ai_archive_status(db: VaultDB, local_target: Path) -> dict[str, Any]:
             months_total, chats_total, messages_indexed = (
                 int(st.get(k) or 0) for k in ("months_total", "chats_total", "messages_indexed")
             )
+            if "media_indexed" in st:
+                media_indexed = int(st["media_indexed"])
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         pass
     return {
@@ -831,6 +854,7 @@ def get_ai_archive_status(db: VaultDB, local_target: Path) -> dict[str, Any]:
         "months_indexed": months_total,
         "chats_indexed": chats_total,
         "messages_indexed": messages_indexed,
+        "media_indexed": media_indexed,
         "last_updated_ts": last_ts,
         "index_exists": index_exists and not interrupted,
         "refresh_interrupted": interrupted,

@@ -160,7 +160,13 @@ COMPACT TEXT ARCHIVE
     Do not use this same folder for multi-PC sync or another exporter.
 
   - Ask any assistant with folder access to read AGENTS.md first.
-    CLAUDE.md points to that same guide. Existing guides are kept.
+    The media CSVs point to the message and, when available, a Media.md
+    entry on this PC. Originals stay separate. Customized guides are kept.
+  - Indexing needs no API key. Optional transcription is in Advanced.
+
+BROWSE CHATS
+  - Scroll through messages and media in either direction. In long
+    conversations drag the scrollbar to preview a date and jump there.
 
 SELECT CHATS ON THIS COMPUTER
   - In Backup, use Find Apple Backups to read a finished local backup with

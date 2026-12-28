@@ -16,8 +16,12 @@ Spreadsheet-safe CSVs may prefix formula-like text with an apostrophe. Check arc
 
 Use the folder containing `INDEX.md` as the working directory. When present, follow `markdown_index` in
 `index.json` to a chat's monthly conversation pages and `media_index` to its attachments.
-These are alternate views of the same messages. Count each message once. Check `media_location` before
-looking for an original. A null value means originals were omitted. Stay within the user's permitted files."""
+When `media_months` is available, use its UTC month counts to narrow your search. In `Media.md` look for
+the sender, date, stored name or excerpt. Follow the timestamp to the original message for context.
+These are alternate views of the same messages. Count each message once. Resolve an original from its
+page-relative link or replace the `media/` prefix of `media_rel_path` with `media_location` from `index.json`.
+A null location means originals were omitted. Only inspect files within the user's permitted folders.
+If the file is missing or inaccessible, say so and distinguish any processed text from the original."""
 
 
 VALID_SKILL_TARGETS = ("claude", "chatgpt", "backup-brain", "universal", "all-zip")
@@ -40,6 +44,7 @@ Local archive folder: `{archive_path}`
 - `INDEX.md` — Human- and LLM-readable master catalog (totals, date span, available months, chats directory). **Always read this first.**
 - `index.json` — Machine-readable manifest with every chat's `slug`, `folder_path`, `participants`, `months`, and `monthly_files`.
 - `Chats/<slug>/INDEX.md` — Links to monthly Markdown conversations and the chat's `Media.md` attachment list.
+- `Chats/<slug>/Media.md` — Sender, UTC time, type, available filename and excerpt with links back to the conversation.
 - `chats_index.csv` — Flat index of every archived chat (`folder_path`, `months_csv`, `message_count`, `media_count`).
 - `months_index.csv` — Flat index of every `YYYY-MM` month (`file_path`, `message_count`, `chat_count`).
 - `by-month/YYYY/YYYY-MM.csv` — Chronological messages across all archived chats for one calendar month.

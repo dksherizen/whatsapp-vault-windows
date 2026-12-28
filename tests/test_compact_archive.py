@@ -38,7 +38,8 @@ def test_incremental_selected_messages_only(vault, tmp_path):
     report = compact.publish(vault, str(dest))
     assert report["messages"] == 4 and report["chats"] == 1 and report["csv_files"] == 3
     prior = {p.name: p.stat().st_mtime_ns for p in dest.iterdir()}
-    assert len(prior) == 6 and f"WhatsApp Vault {year-1}.csv" in prior
+    assert len(prior) == 7 and f"WhatsApp Vault {year-1}.csv" in prior
+    assert report["media_csv_files"] == 1 and report["media_references"] == 1
     for f in dest.iterdir():
         data = f.read_text(encoding="utf-8")
         assert not any(x in data for x in ("private", "Hidden", "photo.jpg", "ORIGINAL", media.sha256))
@@ -51,6 +52,67 @@ def test_incremental_selected_messages_only(vault, tmp_path):
     assert {p.name for p in dest.iterdir() if p.stat().st_mtime_ns != prior[p.name]} <= {
         compact.INDEX, f"WhatsApp Vault {year}-02.csv"}
     assert (vault.media_store.root / media.rel_path).read_bytes() == b"ORIGINAL"
+
+
+def test_media_records_point_to_selected_context_and_local_index(vault, tmp_path, monkeypatch):
+    from whatsapp_vault.ai_archive import build_ai_archive
+
+    dest = tmp_path / "Cloud"
+    live = vault.db_path.parent / "ai-archive"
+    media = vault.media_store.store_bytes(b"private contents", original_name="hidden-name.pdf")
+    vault.register_media(media)
+    insert(vault, "Private", 2023, 4, "do not share", media_sha256=media.sha256)
+    insert(vault, "Work", 2023, 1, "two\nlines")
+    insert(vault, "Work", 2023, 2, "invoice", media_sha256=media.sha256, sender_name="Joey",
+           message_type="document")
+    insert(vault, "Work", 2023, 3, "other", media_sha256=media.sha256, from_me=True)
+    insert(vault, "Work", 2023, 4, "@example", message_type="voice", sender_name="=evil")
+    vault.set_sync_filter(mode="selected", allowed_chat_ids=[2])
+    build_ai_archive(vault, live)
+    monkeypatch.setattr(compact, "MAX_BYTES", 278)
+    report = compact.publish(vault, str(dest))
+    assert report["media_references"] == 3 and report["media_csv_files"] > 1
+    assert not (dest / "media").exists()
+    records = []
+    for item in sorted(dest.glob("WhatsApp Vault media *.csv")):
+        assert item.stat().st_size <= compact.MAX_BYTES
+        assert item.name in (dest / compact.INDEX).read_text(encoding="utf-8")
+        with item.open(encoding="utf-8", newline="") as stream:
+            records.extend(csv.DictReader(stream))
+    assert [r["sender"] for r in records] == ["Joey", "Me", "'=evil"]
+    assert records[-1]["excerpt"] == "'@example" and not records[-1]["live archive lookup"]
+    for row in records:
+        with (dest / row["message CSV"]).open(encoding="utf-8", newline="") as stream:
+            message = list(csv.reader(stream))[int(row["record"])]
+        assert message[1:3] == ["Work", row["sender"]] and "[media]" in message[3]
+    for row in records[:2]:
+        page, ident = row["live archive lookup"].split("#attachment-")
+        assert f"## Attachment {ident}" in (live / page).read_text(encoding="utf-8")
+    assert records[0]["live archive lookup"] != records[1]["live archive lookup"]
+    assert compact.publish(vault)["written"] == 0
+    text = "".join(p.read_text(encoding="utf-8") for p in dest.iterdir())
+    assert all(secret not in text for secret in ["hidden-name", "private contents", "do not share", media.sha256])
+    vault.set_sync_filter(mode="selected", allowed_chat_ids=[])
+    compact.publish(vault)
+    assert not list(dest.glob("*.csv"))
+    assert (vault.media_store.root / media.rel_path).read_bytes() == b"private contents"
+
+
+def test_upgrade_only_the_original_generated_guide_and_protect_edited_index(vault, tmp_path):
+    folder = tmp_path / "Synced"
+    folder.mkdir()
+    guide = folder / "AGENTS.md"
+    guide.write_bytes(compact.PREVIOUS_AGENT_GUIDE.encode())
+    insert(vault, "Work", 2022, 3, "Recording", message_type="voice")
+    compact.publish(vault, str(folder))
+    assert "live archive lookup" in guide.read_text(encoding="utf-8")
+    guide.write_text("custom")
+    assert compact.publish(vault)["written"] == 0
+    assert guide.read_text() == "custom"
+    sidecar, = folder.glob("WhatsApp Vault media *.csv")
+    sidecar.write_text("my edits")
+    assert "compact_error" in compact.refresh(vault)
+    assert sidecar.read_text() == "my edits"
 
 
 def test_byte_limit_privacy_cleanup_and_offline_retry(vault, tmp_path, monkeypatch):

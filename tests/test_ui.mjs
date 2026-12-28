@@ -24,7 +24,7 @@ test("index.html has semantic landmarks, bespoke icon, calm layout, and the curr
   assert.match(html, /Work-Chats-Only Privacy/);
   assert.match(html, /Preview &amp; Pick Chats/);
   assert.match(html, /Live Transfer Log/);
-  assert.match(html, /AI Media Reader \(Docs, Voice Notes &amp; Photos\)/);
+  assert.match(html, /<strong>Advanced<\/strong>\s*<span class="drawer-sub">Optional voice note transcription/);
   assert.match(html, /Already-Downloaded Backup Ready/);
   assert.match(html, /Import Ready Backup Now \(No USB Needed\)/);
   assert.match(html, /Encrypted Backup/);
@@ -36,6 +36,18 @@ test("index.html has semantic landmarks, bespoke icon, calm layout, and the curr
   assert.doesNotMatch(html, /class="trust-pill"/);
   assert.doesNotMatch(html, /mono-trunc/);
   assert.doesNotMatch(html, /baileys|whatsmeow|Pair via QR|Linked Device/i);
+});
+
+test("optional transcription and provider configuration are tucked away by default", () => {
+  const advanced = html.split('<details class="drawer-card" id="media-enrich-drawer">')[1].split('id="subtab-privacy"')[0];
+  assert.match(advanced, /id="enrich-voice-enabled"[^>]*>\s*<span>Transcribe voice notes/);
+  assert.match(advanced, /id="enrich-local-only"[^>]* checked disabled/);
+  assert.match(advanced, /class="progress-panel hidden" id="enrich-progress-panel"/);
+  const provider = advanced.split('<details class="quiet-details hidden" id="enrich-provider">')[1].split('</details>')[0];
+  for (const id of ["enrich-api-base", "enrich-api-key", "enrich-voice-model", "enrich-vision-model", "enrich-clear-key-btn"]) {
+    assert.ok(provider.includes('id="' + id + '"'));
+  }
+  assert.doesNotMatch(html.replace(provider, ""), /API Base URL|API Key|Voice Model|Vision Model|api\.openai\.com/);
 });
 
 test("styles.css enforces zero flashing animations and zero truncated file paths", () => {
@@ -132,7 +144,8 @@ test("standalone AI folders start private, labelled and unavailable until scope 
   assert.match(html, /<details[^>]*id="ai-export">/);
   assert.ok(html.indexOf('id="ai-folder-card"') > html.indexOf('id="subtab-sync"'));
   assert.ok(html.indexOf('id="ai-live-card"') < html.indexOf('id="subtab-privacy"'));
-  assert.match(html, /ChatGPT, Claude, Muse/);
+  assert.match(html, /Ask your assistant to read <code>AGENTS\.md<\/code>/);
+  assert.match(html, /<code>Media\.md<\/code> lists attachments/);
   assert.match(html, /data-copy-from="ai-review-prompt"/);
   assert.doesNotMatch(html, /id="ai-folder-assistant"/);
 });

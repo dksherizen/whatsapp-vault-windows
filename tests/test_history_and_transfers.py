@@ -58,6 +58,12 @@ def test_history_search_and_scope(server):
         return json.loads(data)
 
     latest = page("")
+    assert "jumps" not in latest
+    jumps = page("position=latest&jumps=1")["jumps"]
+    assert jumps[0][1] == 1000 and jumps[-1][0] == latest["messages"][-1]["id"]
+    assert len(jumps) == 26
+    assert page(f"position=around&anchor={jumps[12][0]}")["messages"][50]["body"] == "hello 300"
+    assert "jumps" not in page("position=latest&media_only=1&jumps=1")
     assert latest["has_older"] and not latest["has_newer"]
     assert latest["messages"][-1]["body"] == "hello 611"
     first = page("position=first")

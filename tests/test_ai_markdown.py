@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from whatsapp_vault import ai_archive as archive
-from whatsapp_vault.ai_markdown import CLAUDE_GUIDE
+from whatsapp_vault.ai_markdown import AGENTS_GUIDE, CLAUDE_GUIDE
 from whatsapp_vault.cloud_sync import sync_with_shared_folder, validate_sync_folder
 from whatsapp_vault.db import VaultDB
 
@@ -84,6 +84,78 @@ def assert_private_data_excluded(root):
         assert private not in combined
 
 
+def test_live_media_lookup_links_to_original_and_refreshes_only_affected_month(db):
+    root = db.db_path.parent / "ai-archive"
+    stored = db.media_store.store_bytes(b"original bytes", original_name="Invoice.pdf", mime_type="application/pdf")
+    db.register_media(stored)
+    path = db.media_store.root / stored.rel_path
+    before = path.stat().st_mtime_ns
+    db.insert_message(chat_jid="group@g.us", chat_title="Team", timestamp=1735689599, body="Earlier text")
+    msg = db.insert_message(chat_jid="group@g.us", sender_name="Jo", timestamp=1735689600,
+                            media_sha256=stored.sha256, media_caption="Oak Street", message_type="document")
+    archive.build_ai_archive(db, root)
+    index = json.loads((root / "index.json").read_bytes())
+    assert (root / index["attachment_guide"]).read_text(encoding="utf-8") == AGENTS_GUIDE
+    chat, = index["chats"]
+    assert chat["media_months"] == {"2025-01": 1}
+    assert "Media.md#2025-01" in (root / chat["markdown_index"]).read_text(encoding="utf-8")
+    page = root / chat["media_index"]
+    text = page.read_text(encoding="utf-8")
+    for field in ("Team", "2025-01-01 00:00:00 UTC", "Jo", "Invoice.pdf", "application/pdf",
+                  "Oak Street", f"2025-01.md#message-{msg.message_id}", f"../../../media/{stored.rel_path}"):
+        assert field in text
+    assert "## 2025-01\n" in text and "## 2024-12\n" not in text
+    assert archive.build_ai_archive(db, root).files_written == 0
+    with closing(sqlite3.connect(db.db_path)) as conn:
+        conn.execute("UPDATE media SET original_name=?", (r"C:\local\private\new[link](bad).pdf",))
+        conn.commit()
+    report = archive.build_ai_archive(db, root)
+    assert report.months_reused == 1
+    changed = page.read_text(encoding="utf-8")
+    assert "Invoice.pdf" not in changed and r"new\[link\](bad).pdf" in changed and "private" not in changed
+    assert path.read_bytes() == b"original bytes" and path.stat().st_mtime_ns == before
+
+
+def test_index_upgrade_reuses_transcripts_and_refreshes_media_page(db, monkeypatch):
+    from whatsapp_vault import archive_reuse
+
+    root = db.db_path.parent / "ai-archive"
+    item = attachment(db)
+    db.insert_message(chat_jid="1", timestamp=1, message_type="audio", media_sha256=item.sha256)
+    db.insert_message(chat_jid="1", timestamp=2, body="Unrelated")
+    archive.build_ai_archive(db, root)
+    rendered = []
+    project = archive.message_csv_row
+
+    def count(message, chat):
+        rendered.append(message["id"])
+        return project(message, chat)
+
+    monkeypatch.setattr(archive_reuse, "_MEDIA_FORMAT", archive_reuse._MEDIA_FORMAT + 1)
+    monkeypatch.setattr(archive, "message_csv_row", count)
+    assert archive.build_ai_archive(db, root).months_reused == 1
+    assert len(rendered) == 1
+    assert archive.build_ai_archive(db, root).files_written == 0
+    assert len(rendered) == 1
+
+
+def test_selected_media_index_only_reveals_confirmed_name(db, tmp_path):
+    from whatsapp_vault.export_parser import import_whatsapp_txt_content
+
+    import_whatsapp_txt_content(db, "[01/13/25, 9:01] Sam: <attached: Invoice.PDF>",
+                                chat_title="Work", media_files={"Invoice.PDF": b"report"})
+    cid = db.list_chats()[0]["id"]
+    root = tmp_path / "archive"
+    archive.build_ai_archive(db, root, allowed_chat_ids=[cid])
+    page, = root.glob("Chats/*/Media.md")
+    assert "invoice.pdf" in page.read_text(encoding="utf-8")
+    with closing(sqlite3.connect(db.db_path)) as conn:
+        conn.execute("UPDATE messages SET source='ios_usb'")
+        conn.commit()
+    archive.build_ai_archive(db, root, allowed_chat_ids=[cid])
+    assert "invoice.pdf" not in page.read_text(encoding="utf-8").lower()
+
+
 def test_live_index_recent_links_respect_scope_and_refresh(db, tmp_path):
     seed(db)
     root = tmp_path / "shared" / "ai-archive"
@@ -117,6 +189,7 @@ def test_standalone_folder_is_portable_selected_and_complete(db, tmp_path, inclu
     assert not list(root.rglob("*.db"))
     assert_private_data_excluded(root)
     verify_links(root, root)
+    assert (root / "AGENTS.md").read_text(encoding="utf-8") == AGENTS_GUIDE
     assert (root / "CLAUDE.md").read_text(encoding="utf-8") == CLAUDE_GUIDE
     doc = json.loads((root / "index.json").read_text(encoding="utf-8"))
     assert doc["sync_scope"] == "selected"
@@ -227,8 +300,10 @@ def test_markdown_neutralizes_active_markup_and_preserves_user_guide(db):
     live = db.db_path.parent / "ai-archive"
     live.mkdir()
     (live / "CLAUDE.md").write_bytes(b"my custom instructions")
+    (live / "AGENTS.md").write_bytes(b"my agent instructions")
     archive.build_ai_archive(db, live, full_rebuild=True)
     assert (live / "CLAUDE.md").read_bytes() == b"my custom instructions"
+    assert (live / "AGENTS.md").read_bytes() == b"my agent instructions"
     root = Path(archive.create_ai_folder(db, include_media=True)["target_dir"])
     assert (root / "CLAUDE.md").read_text(encoding="utf-8") == CLAUDE_GUIDE
     text = next(root.glob("Chats/*/1970-01.md")).read_text(encoding="utf-8")

@@ -29,8 +29,27 @@ If a file is outside the granted folder, ask the user for that file or a standal
    Markdown and the two CSV views describe the same messages. Count each message once.
 """
 
+# Leave CLAUDE_GUIDE stable for byte-for-byte verification of existing ZIPs.
+AGENTS_GUIDE = CLAUDE_GUIDE + """
+## Finding an attachment
+
+Use `index.json` to narrow the search by chat and UTC month. Each chat's
+`media_months` maps months to attachment counts. Follow `media_index` to
+`Chats/<slug>/Media.md` and search the relevant `YYYY-MM` section for the
+sender, stored filename, type or excerpt. Names may be unavailable or shared
+by identical files. Check the linked message and surrounding replies for context.
+Quote the chat, sender, UTC time and `Media.md#attachment-<id>` when citing a match.
+
+Follow only the generated local file links within the user's authorized folders.
+Each link is relative to its Markdown page. For a CSV row, replace the leading
+`media/` in `media_rel_path` with `media_location` from `index.json`, relative to
+the folder containing that index. If the location is null, the file is missing
+or access is unavailable, report the gap. Inspect only the needed original if
+the user has granted access and your tools support it.
+"""
+
 CHATGPT_GUIDE = (
-    CLAUDE_GUIDE + "\nIf only selected files are attached, ask for missing monthly pages by name. "
+    AGENTS_GUIDE + "\nIf only selected files are attached, ask for missing monthly pages by name. "
     "Limit conclusions to the files you can read.\n"
 )
 
@@ -57,15 +76,21 @@ def _quote(value: str) -> str:
     return "\n".join("    " + line for line in lines) + "\n\n"
 
 
-def chat_index(title: str, months: list[str], media_count: int) -> str:
+def chat_index(title: str, months: list[str], media_count: int, media_months: dict[str, int] | None = None) -> str:
     page = f"# {plain(title)}\n\n[All chats](../../INDEX.md)\n\n"
     if media_count:
         page += f"[Browse attachments](Media.md) · {media_count:,} messages with media\n\n"
     if not months:
         return page + "No messages in this chat.\n"
-    return page + "## Conversations by month (UTC)\n\n" + "".join(
-        f"- [{month}]({month}.md)\n" for month in reversed(months)
-    )
+    links = []
+    for month in reversed(months):
+        line = f"- [{month}]({month}.md)"
+        if media_months and month in media_months:
+            count = media_months[month]
+            label = "attachment" if count == 1 else "attachments"
+            line += f" · [{count:,} {label}](Media.md#{month})"
+        links.append(line + "\n")
+    return page + "## Conversations by month (UTC)\n\n" + "".join(links)
 
 
 def month_header(title: str, month: str) -> str:
@@ -98,14 +123,29 @@ def _attachment(message: dict[str, Any], media_root: str | None) -> str:
     return f"{kind} · [Original {ext.upper()}]({path})"
 
 
-def media_entry(row: list[Any], message: dict[str, Any], media_root: str | None) -> str:
+def media_entry(row: list[Any], message: dict[str, Any], media_root: str | None, *, indexed: bool = False) -> str:
     mid = int(message["id"])
     page = row[0][:7] + ".md"
     preview = row[9] or message["media_caption"] or row[15]
     snippet = plain(preview[:160]) + ("…" if len(preview) > 160 else "")
+    details = ""
+    sender = row[6]
+    if indexed:
+        if row[7] == "outgoing" and sender != "You":
+            sender += " · sent by you"
+        elif row[5] == "group" and not message.get("sender_name") and row[7] == "incoming":
+            sender = "Unknown sender"
+        # The archive query has already applied the chat's filename policy.
+        # Only the content-addressed path from _attachment can become a link.
+        name = message.get("media_original_name")
+        if name:
+            details += f"Stored name · {plain(name)}  \n"
+        if row[13]:
+            details += f"Type · {plain(row[13].partition(';')[0])}  \n"
     return (
-        f"## Attachment {mid}\n\n"
-        f"[{row[1]} {row[2]} UTC]({page}#message-{mid}) · **{plain(row[6])}**  \n"
+        f"{'###' if indexed else '##'} Attachment {mid}\n\n"
+        f"[{row[1]} {row[2]} UTC]({page}#message-{mid}) · **{plain(sender)}**  \n"
+        f"{details}"
         f"{_attachment(message, media_root)}\n\n"
         + (f"Excerpt · {snippet}\n\n" if snippet else "")
     )
@@ -201,6 +241,10 @@ def archive_index(doc: dict[str, Any], *, live: bool = False) -> str:
         "| Month | Messages | Active Chats | Media | File Path |",
         "|---|---:|---:|---:|---|",
     ]
+    if doc.get("attachment_guide"):
+        md_lines.insert(2, "For an attachment, select the **Media** count in the chats directory. "
+                        "Search by UTC month, sender, stored filename or excerpt. "
+                        "See `AGENTS.md` for lookup instructions.\n")
     if live and doc["chats"]:
         # Put a small entry point inside the existing catalog, using only this
         # archive's authorized rows. Older exported ZIP catalogs stay compatible.

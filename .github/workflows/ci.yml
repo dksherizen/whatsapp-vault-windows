@@ -53,6 +53,7 @@ jobs:
         run: |
           python -m pip install playwright
           python -m checks.browser_smoke
+          python -m checks.chat_scrolling
           python -m checks.chat_picker
           python -m checks.phone_import
           python -m checks.selected_media

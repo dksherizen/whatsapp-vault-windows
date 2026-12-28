@@ -94,9 +94,10 @@ def check_search_keyboard(page):
 def check_history(page):
     page.click('[data-view="chats"]')
     expect(page.locator(".bubble").last).to_contain_text("update 722")
-    page.click("#history-older")
-    expect(page.locator(".bubble").last).to_contain_text("update 622")
-    page.click("#history-newer")
+    page.locator("#message-timeline").evaluate("el => el.scrollTop = 0")
+    expect(page.locator(".bubble").first).to_contain_text("update 523")
+    expect(page.locator(".bubble").nth(100)).to_be_in_viewport()
+    page.click("#history-bottom")
     expect(page.locator(".bubble").last).to_contain_text("update 722")
     page.click("#history-first")
     expect(page.locator(".bubble").first).to_contain_text("update 0")
@@ -112,7 +113,7 @@ def check_history(page):
     expect(page.locator(".search-hit").last).to_be_focused()
     page.click("#fts-clear-btn")
     page.fill("#history-date", "2024-09-20")
-    expect(page.locator(".day-divider").first).to_contain_text("Sep 20")
+    expect(page.locator("#history-day")).to_contain_text("Sep 20")
     page.fill("#fts-search-input", "Another conversation")
     page.locator(".search-hit").first.click()
     expect(page.locator(".matched")).to_contain_text("Another conversation")
@@ -123,6 +124,45 @@ def check_history(page):
                 const el = document.querySelector(sel);
                 return el.clientWidth >= el.scrollWidth;
             })"""), f"Horizontal overflow at {width}px"
+
+
+def check_chat_list(page, db):
+    with db.bulk_write():
+        last_id = db.upsert_chat("910000", title="Oldest & final")
+        for i in range(5010):
+            db.upsert_chat(str(920000 + i), title=f"Archive {i:04d}")
+    page.click("[data-view=chats]")
+    sidebar = page.locator("#chat-list")
+    rows = sidebar.locator(".chat-row")
+    expect(rows.first).to_contain_text("Design team")
+    assert 1 < rows.count() < 60
+
+    # Jump to the middle, then the end. Neither move should mount thousands of rows.
+    sidebar.evaluate("el => el.scrollTop = el.scrollHeight / 2")
+    expect(sidebar.locator('[data-index="2506"]')).to_be_in_viewport()
+    sidebar.evaluate("el => el.scrollTop = el.scrollHeight")
+    oldest = sidebar.locator(f'[data-chat-id="{last_id}"]')
+    expect(oldest).to_be_in_viewport()
+    assert rows.count() < 60
+    row = oldest.element_handle()
+    offset = sidebar.evaluate("el => el.scrollTop")
+    oldest.click()
+    expect(oldest).to_have_attribute("aria-current", "true")
+    expect(page.locator("#active-chat-title")).to_have_text("Oldest & final")
+    assert row.evaluate("el => el.isConnected")
+    assert sidebar.evaluate("el => el.scrollTop") == offset
+    oldest.press("Home")
+    expect(sidebar.locator('[data-index="0"]')).to_be_focused()
+    page.keyboard.press("End")
+    expect(oldest).to_be_focused()
+    expect(oldest).to_have_class("chat-row active")
+    page.fill("#chat-filter-input", "Oldest &")
+    expect(rows).to_have_count(1)
+    expect(oldest).to_be_in_viewport()
+    page.click('[data-kind="groups"]')
+    expect(sidebar).to_contain_text("No archived chats")
+    page.click('[data-kind="direct"]')
+    expect(oldest).to_have_attribute("aria-current", "true")
 
 
 def check_usb_picker(page):
@@ -248,7 +288,7 @@ def check_usb_auto_import(page):
 def check_compact_folder(page, folder):
     page.click("[data-view=exports]")
     page.click("[data-subtab=sync]")
-    page.fill("#compact-path", str(folder))
+    page.fill("#compact-path", str(folder.resolve()))
     page.click("#compact-save")
     expect(page.locator("#compact-badge")).to_have_text("Automatic")
     expect(page.locator("#compact-result")).to_contain_text("724 messages")
@@ -409,9 +449,15 @@ def check_privacy_races(page, db):
     page.wait_for_load_state("networkidle")
     held = []
     page.click("[data-subtab=ai]")
-    page.click("#media-enrich-drawer summary")
     local = page.locator("#enrich-local-only")
     start = page.locator("#enrich-start-btn")
+    provider = page.locator("#enrich-provider")
+    expect(page.locator("#enrich-voice-enabled")).to_be_hidden()
+    expect(page.locator("#enrich-api-key")).to_be_hidden()
+    page.click("#media-enrich-drawer > summary")
+    expect(page.locator("#enrich-voice-enabled")).to_be_visible()
+    expect(page.locator("#enrich-progress-panel")).to_be_hidden()
+    expect(provider).to_be_hidden()
     expect(local).to_be_checked()
     expect(page.locator("#enrich-api-key")).to_be_disabled()
     expect(page.locator("#enrich-images-enabled")).to_be_disabled()
@@ -427,22 +473,42 @@ def check_privacy_races(page, db):
     assert db.get_setting("enrich_config_revision") == newest["revision"]
     page.click("#enrich-reload-btn")
     expect(local).not_to_be_checked()
+    expect(provider).to_be_visible()
+    expect(page.locator("#enrich-api-key")).to_be_hidden()
     expect(page.locator("#enrich-images-enabled")).not_to_be_checked()
     page.check("#enrich-images-enabled")
+    # A stored provider must not start sending files without a fresh confirmation.
+    prompts = []
+    def decline(dialog):
+        prompts.append(dialog.message)
+        dialog.dismiss()
+
+    page.once("dialog", decline)
+    start.click()
+    assert prompts and "voice notes and photos" in prompts[0] and "selected work chats" in prompts[0]
+    assert db.get_setting("enrich_config_revision") == newest["revision"]
+    page.click("#enrich-provider > summary")
+    expect(page.locator("#enrich-api-key")).to_be_visible()
+    expect(page.locator("#enrich-api-key")).to_have_value("")
     with page.expect_request("**/api/enrich/config") as clear:
         page.click("#enrich-clear-key-btn")
     assert clear.value.post_data_json == {"clear_api_key": True, "expected_revision": newest["revision"]}
     expect(local).to_be_checked()
+    expect(provider).to_be_hidden()
     expect(page.locator("#enrich-images-enabled")).not_to_be_checked()
 
     # Hold the single start request until another window changes the saved chat selection.
     # A rejected start must leave the saved provider settings untouched.
     before_start = db.get_setting("enrich_config_revision")
     page.uncheck("#enrich-docs-enabled")
+    page.uncheck("#enrich-voice-enabled")
+    expect(start).to_be_disabled()
+    page.check("#enrich-voice-enabled")
     page.route("**/api/enrich/start", lambda route: held.append(route), times=1)
     with page.expect_request("**/api/enrich/start") as request:
         start.click()
     body = request.value.post_data_json
+    assert body["kinds"] == ["voice"]
     assert body["expected_filter"] == db.get_sync_filter()
     assert body["config"]["expected_revision"] == before_start
     assert body["config"]["local_only"] and "api_key" not in body["config"]
@@ -584,7 +650,8 @@ def check_ai_folder(page, db):
     expect(page.locator("#ai-live-label")).to_contain_text("All chats")
     expect(page.locator("#ai-live-card")).to_be_visible()
     expect(page.locator("#ai-folder-card")).to_be_hidden()
-    expect(page.locator("#ai-live-card")).to_contain_text("Muse")
+    expect(page.locator("#ai-live-card")).to_contain_text("AGENTS.md")
+    expect(page.locator("#ai-live-card")).to_contain_text("Media.md")
     page.click("#ai-cloud")
     expect(page.locator("#sync-folder-input")).to_be_focused()
     expect(page.locator("#ai-folder-create")).to_be_hidden()
@@ -714,6 +781,12 @@ def main():
                 check_zip(page, Path(tmp) / "portable.zip")
                 check_search_repair(page, db)
                 check_ai_folder(page, db)
+                with synthetic_vault(Path(tmp) / "sidebar") as (sidebar_url, sidebar_db):
+                    sidebar_page = context.new_page()
+                    sidebar_page.on("pageerror", lambda error: errors.append(str(error)))
+                    sidebar_page.goto(sidebar_url)
+                    check_chat_list(sidebar_page, sidebar_db)
+                    sidebar_page.close()
                 assert not errors, errors
             finally:
                 browser.close()

@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 
 # Bump on a change to the page format, independent of the desktop app version.
 _FORMAT = 2
+# A Media.md layout change can reuse the saved chat/month totals, CSVs and
+# transcripts. Only re-read the rows with attachments on the first refresh.
+_MEDIA_FORMAT = 1
 
 
 def _digest(obj):
@@ -30,7 +33,7 @@ class ArchiveReuse:
         self.reused = {}
         self.dirty = {}
         self.old = {}
-        self.data = {"format": _FORMAT, "filtered": filtered, "months": {}}
+        self.data = {"format": _FORMAT, "media_format": _MEDIA_FORMAT, "filtered": filtered, "months": {}}
         self.media = {}
         self.stamps = {}
         self.old_stamps = {}
@@ -141,12 +144,16 @@ class ArchiveReuse:
                 st["participants"].update(part["names"])
                 st["message_count"] += part["count"]
                 st["media_count"] += part["media"]
+                if part["media"]:
+                    st["media_months"][month] = part["media"]
                 entry["message_count"] += part["count"]
                 entry["media_count"] += part["links"]
                 refs += part["enriched"]
                 for kind, shas in part["shas"].items():
                     enriched[kind].update(shas)
         if self.old:
+            if self.old.get("media_format") != _MEDIA_FORMAT:
+                changed_media.update(stats)
             for month, dirty in self.dirty.items():
                 for cid in dirty:
                     old = self.old["months"].get(month, {}).get(cid, {})
