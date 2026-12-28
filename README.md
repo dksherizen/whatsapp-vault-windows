@@ -1,10 +1,8 @@
-# WhatsApp Vault for Windows · 2.0 release candidate
+# WhatsApp Vault 2.0 for Windows
 
-Search iPhone WhatsApp history on Windows, save original attachments, and keep two local vaults in sync through a shared cloud folder. This beta uses a separate profile from the stable app.
+[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.0/WhatsApp-Vault-Setup-2.0.0.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.0/WhatsAppVault-Windows-Portable.zip) · [Previous release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
 
-**[Download Preview 4 for Windows](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.4/Vault-2.0-beta-portable.zip)** · [Preview 4 release notes](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/beta-2.0.0-preview.4)
-
-Previous build · **[Download Preview 3 for Windows](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.3/Vault-2.0-beta-portable.zip)** · [Release notes and checksums](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/beta-2.0.0-preview.3) · [Test report](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/beta-2.0.0-preview.3/Beta-report.html) · [Stable version](https://github.com/dksherizen/whatsapp-vault-windows/tree/main)
+Search iPhone WhatsApp history, preserve original attachments and keep PCs in sync through a private folder. Version 2.0 installs alongside 1.x and reuses the 2.0 preview profile.
 
 ## One folder for your Vault
 
@@ -14,13 +12,13 @@ Existing pairings keep syncing as before. To add readable files, use **Change lo
 
 On **Backup**, Vault now shows the current step and its percentage when available. When a transfer has finished but still needs a password, enter it and choose **Import Ready Backup Now**. To reuse a saved copy after restarting Vault, select it under **Existing backup** and choose **Import all without USB**. Only start Quick Backup or Media Backup to fetch changes from the iPhone.
 
-**Copy full log** and **Save log** include every recorded event in the current session. Review the text for private details before sharing. The beta uses the same local profile as Preview 3.
+**Copy full log** and **Save log** include every recorded event in the current session. Review the text for private details before sharing. Version 2.0 uses the same local profile as Preview 3.
 
 ## Start here
 
 1. Quit any previous beta from its tray menu. If already paired, review the saved outgoing chat selection before upgrading. Sync starts automatically.
-2. Extract the entire ZIP to a fresh local folder. Run **WhatsAppVaultBeta.exe**. Python is included. Existing beta users keep their profile.
-3. On the original PC, choose **Backup → Import from previous Vault** to copy saved chats and verified originals into an empty, unpaired beta. For a fresh iPhone import, use **Quick Backup** for messages and **Media Backup** for attachments.
+2. Run the installer and open **WhatsApp Vault 2.0**, or extract the entire ZIP to a fresh local folder and run **WhatsAppVault.exe**. Python is included. Existing beta users keep their profile.
+3. On the original PC, choose **Backup → Import from previous Vault** to copy saved chats and verified originals into an empty, unpaired 2.0 profile. For a fresh iPhone import, use **Quick Backup** for messages and **Media Backup** for attachments.
 
 ## Connect a second PC
 

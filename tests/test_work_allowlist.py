@@ -526,10 +526,12 @@ def test_version_txt_and_installer_packaging_files() -> None:
     assert ver_text == __version__ and re.fullmatch(r"\d+\.\d+\.\d+", ver_text)
     nsi = (root / "installer" / "WhatsAppVault.nsi").read_text(encoding="utf-8")
     assert "RequestExecutionLevel user" in nsi
-    assert "$LOCALAPPDATA\\WhatsAppVault" in nsi
+    assert "$LOCALAPPDATA\\Programs\\WhatsAppVault2" in nsi
     assert "WhatsApp-Vault-Setup-" in nsi
     bundle_ps1 = (root / "build-bundle.ps1").read_text(encoding="utf-8")
     assert "embed-amd64.zip" in bundle_ps1
-    assert 'Join-Path $DistDir "WhatsAppVault-Beta2-Portable.zip"' in bundle_ps1
-    assert 'Join-Path $BundleDir "WhatsAppVaultBeta.exe"' in bundle_ps1
-    assert '!error "Private portable beta.' in nsi
+    assert 'Join-Path $DistDir "WhatsAppVault-Windows-Portable.zip"' in bundle_ps1
+    assert 'Join-Path $BundleDir "WhatsAppVault.exe"' in bundle_ps1
+    assert r'StrCpy $INSTDIR "$LOCALAPPDATA\Programs\WhatsAppVault2"' in nsi
+    assert r'Uninstall\WhatsAppVault2"' in nsi
+    assert 'MUI_PAGE_DIRECTORY' not in nsi

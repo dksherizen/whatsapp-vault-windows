@@ -76,7 +76,7 @@ namespace WhatsAppVaultLauncher
                 {
                     MessageBox.Show(
                         "WhatsApp Vault could not find a Python runtime.\n\n" +
-                        "If you are using the portable coworker bundle, make sure the 'python' folder stays next to WhatsAppVaultBeta.exe.\n" +
+                        "If you are using the portable coworker bundle, make sure the 'python' folder stays next to WhatsAppVault.exe.\n" +
                         "Otherwise, install Python 3.10+ and add it to PATH.",
                         "WhatsApp Vault",
                         MessageBoxButtons.OK,
@@ -104,14 +104,14 @@ namespace WhatsAppVaultLauncher
                 using (var tray = new NotifyIcon())
                 {
                     tray.Icon = LoadTrayIcon();
-                    tray.Text = "WhatsApp Vault 2.0 Beta";
+                    tray.Text = "WhatsApp Vault 2.0";
                     tray.Visible = true;
 
                     var menu = new ContextMenuStrip();
                     menu.Items.Add("Open WhatsApp Vault", null, (s, e) => OpenAppWindow(_launchUrl));
                     menu.Items.Add("Check Apple USB Driver", null, (s, e) => ShowAppleDriverStatusDialog());
                     menu.Items.Add(new ToolStripSeparator());
-                    menu.Items.Add("Quit Vault 2.0 Beta", null, async (s, e) =>
+                    menu.Items.Add("Quit Vault 2.0", null, async (s, e) =>
                     {
                         if (_quitting) return;
                         _quitting = true;
@@ -155,7 +155,7 @@ namespace WhatsAppVaultLauncher
 
         private static string ResolvePythonExecutable(string workingDir)
         {
-            // 1. Prefer bundled portable Python right next to WhatsAppVaultBeta.exe
+            // 1. Prefer bundled portable Python right next to WhatsAppVault.exe
             string bundledPyW = Path.Combine(workingDir, "python", "pythonw.exe");
             if (File.Exists(bundledPyW)) return bundledPyW;
 

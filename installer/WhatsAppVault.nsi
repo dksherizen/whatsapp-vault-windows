@@ -1,8 +1,4 @@
-!error "Private portable beta. Windows installer is disabled in this checkout."
-; WhatsApp Vault — Per-User Windows Installer (NSIS 3, zero Admin/UAC prompt)
-; Installs the self-contained portable bundle (WhatsAppVault.exe + bundled Python + pymobiledevice3)
-; into $LOCALAPPDATA\WhatsAppVault while preserving any existing user vault.db & media\ on upgrade/uninstall.
-
+; Per-user 2.0 program files are separate from both generations of vault data.
 Unicode True
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
@@ -19,15 +15,14 @@ Unicode True
   !define OUT_FILE "..\dist\WhatsApp-Vault-Setup-${APP_VERSION}.exe"
 !endif
 
-!define APP_NAME "WhatsApp Vault"
+!define APP_NAME "WhatsApp Vault 2.0"
 !define APP_PUBLISHER "WhatsApp Vault"
 !define APP_EXE "WhatsAppVault.exe"
-!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\WhatsAppVault"
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\WhatsAppVault2"
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_FILE}"
-InstallDir "$LOCALAPPDATA\WhatsAppVault"
-InstallDirRegKey HKCU "Software\WhatsAppVault" "InstallDir"
+InstallDir "$LOCALAPPDATA\Programs\WhatsAppVault2"
 RequestExecutionLevel user
 SetCompressor lzma
 ShowInstDetails show
@@ -40,7 +35,7 @@ ShowUninstDetails show
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME} now"
 
-!insertmacro MUI_PAGE_DIRECTORY
+; Fixed location. The 1.x updater supplies its own program directory via /D.
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -52,6 +47,22 @@ ShowUninstDetails show
 
 ; An in-app update waits until the existing tray process releases the install folder.
 Function .onInit
+  ; Never install into the 1.x updater's /D path or the live profile.
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\WhatsAppVault2"
+  IfFileExists "$INSTDIR\WhatsAppVault.exe" 0 checkdata
+  ClearErrors
+  FileOpen $4 "$INSTDIR\WhatsAppVault.exe" a
+  IfErrors busy
+  FileClose $4
+  Goto checkdata
+  busy:
+  MessageBox MB_ICONSTOP "Quit WhatsApp Vault 2.0 from the system tray before installing." /SD IDOK
+  Abort
+  checkdata:
+  IfFileExists "$INSTDIR\vault.db" 0 safe
+  MessageBox MB_ICONSTOP "A database was found in the program directory. Installation stopped to protect it." /SD IDOK
+  Abort
+  safe:
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "/WVUPDATE=" $1
@@ -75,8 +86,8 @@ Section "WhatsApp Vault (Required)" SecMain
   File /r "${BUNDLE_DIR}\*.*"
 
   ; Save install location for clean future upgrades
-  WriteRegStr HKCU "Software\WhatsAppVault" "InstallDir" "$INSTDIR"
-  WriteRegStr HKCU "Software\WhatsAppVault" "Version" "${APP_VERSION}"
+  WriteRegStr HKCU "Software\WhatsAppVault2" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "Software\WhatsAppVault2" "Version" "${APP_VERSION}"
 
   ; Write uninstaller
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -122,6 +133,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\whatsapp_vault"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\QUICK-START.txt"
+  Delete "$INSTDIR\BETA.md"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\requirements.txt"
   Delete "$INSTDIR\version.txt"
@@ -131,5 +143,5 @@ Section "Uninstall"
 
   ; Remove registry entries
   DeleteRegKey HKCU "${UNINST_KEY}"
-  DeleteRegKey HKCU "Software\WhatsAppVault"
+  DeleteRegKey HKCU "Software\WhatsAppVault2"
 SectionEnd

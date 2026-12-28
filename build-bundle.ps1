@@ -1,13 +1,13 @@
 # Build a self-contained portable Windows bundle for coworkers:
-#   dist\WhatsAppVault-Beta2-Portable.zip
+#   dist\WhatsAppVault-Windows-Portable.zip
 # Includes:
 #   - Official pinned Python 3.12 Windows Embeddable runtime (python\)
 #   - Pre-installed pymobiledevice3 for direct filtered iPhone USB backups
-#   - Compiled windowless WhatsAppVaultBeta.exe launcher (auto-detects bundled python\)
+#   - Compiled windowless WhatsAppVault.exe launcher (auto-detects bundled python\)
 #   - whatsapp_vault\ app package + friendly QUICK-START.txt
 #
 # Coworkers only need Apple Devices (free from Microsoft Store) for iPhone USB drivers,
-# then double-click WhatsAppVaultBeta.exe — zero Python or pip setup required!
+# then double-click WhatsAppVault.exe — zero Python or pip setup required!
 
 param(
     [string]$PythonVersion = "3.12.8"
@@ -20,10 +20,10 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $AppVersion = (Get-Content -Raw (Join-Path $Root "version.txt")).Trim()
 if (-not $AppVersion) { throw "version.txt is empty" }
 $DistDir = Join-Path $Root "dist"
-$BundleDir = Join-Path $DistDir "WhatsAppVault-Beta2"
+$BundleDir = Join-Path $DistDir "WhatsAppVault-Windows"
 $PythonDir = Join-Path $BundleDir "python"
 $CacheDir = Join-Path $DistDir ".cache"
-$ZipOutput = Join-Path $DistDir "WhatsAppVault-Beta2-Portable.zip"
+$ZipOutput = Join-Path $DistDir "WhatsAppVault-Windows-Portable.zip"
 
 $PyMajorMinor = ($PythonVersion.Split('.')[0] + $PythonVersion.Split('.')[1])
 $EmbedZipName = "python-$PythonVersion-embed-amd64.zip"
@@ -79,7 +79,7 @@ if ($LASTEXITCODE -ne 0) { throw "pip install failed with exit code $LASTEXITCOD
 Get-ChildItem -Path $PythonDir -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
-# 4. Compile windowless WhatsAppVaultBeta.exe using built-in .NET csc.exe
+# 4. Compile windowless WhatsAppVault.exe using built-in .NET csc.exe
 $CscCandidates = @(
     "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
     "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"
@@ -89,7 +89,7 @@ if (-not $Csc) {
     throw "Could not locate .NET csc.exe on this Windows machine."
 }
 $LauncherSrc = Join-Path $Root "launcher\WhatsAppVault.cs"
-$LauncherOut = Join-Path $BundleDir "WhatsAppVaultBeta.exe"
+$LauncherOut = Join-Path $BundleDir "WhatsAppVault.exe"
 $IconPath = Join-Path $Root "installer\whatsapp-vault.ico"
 $CscArgs = @("/nologo", "/target:winexe", "/optimize+", "/out:$LauncherOut", "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll")
 $Wpf = Join-Path (Split-Path -Parent $Csc) "WPF"
@@ -98,7 +98,7 @@ $CscArgs += @("/codepage:65001", "/reference:System.Web.Extensions.dll", "/refer
     "/resource:$Root\launcher\Vault.xaml,Vault.xaml", "$Root\launcher\Desktop.cs")
 if (Test-Path $IconPath) { $CscArgs += "/win32icon:$IconPath" }
 $CscArgs += $LauncherSrc
-Write-Host "Compiling WhatsAppVaultBeta.exe with $Csc ..."
+Write-Host "Compiling WhatsAppVault.exe with $Csc ..."
 & $Csc @CscArgs
 if ($LASTEXITCODE -ne 0) { throw "csc.exe failed with exit code $LASTEXITCODE" }
 
@@ -113,7 +113,7 @@ Copy-Item -Path (Join-Path $Root "version.txt") -Destination (Join-Path $BundleD
 Copy-Item -Path (Join-Path $Root "README.md") -Destination (Join-Path $BundleDir "README.md") -Force
 Copy-Item -Path (Join-Path $Root "requirements.txt") -Destination (Join-Path $BundleDir "requirements.txt") -Force
 
-# 6. Include only beta instructions.
+# 6. Include migration instructions.
 Copy-Item -LiteralPath (Join-Path $Root "BETA.md") -Destination (Join-Path $BundleDir "BETA.md")
 Copy-Item -LiteralPath (Join-Path $Root "BETA.md") -Destination (Join-Path $BundleDir "QUICK-START.txt")
 
@@ -127,7 +127,7 @@ try {
     Pop-Location
 }
 
-# 8. Zip into dist\WhatsAppVault-Beta2-Portable.zip
+# 8. Zip into dist\WhatsAppVault-Windows-Portable.zip
 Write-Host "Creating $ZipOutput ..."
 Compress-Archive -Path (Join-Path $BundleDir "*") -DestinationPath $ZipOutput -CompressionLevel Optimal -Force
 

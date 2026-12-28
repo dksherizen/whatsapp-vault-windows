@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [main, beta/2.0]
-    tags: ["v*"]
   pull_request:
 
 jobs:
@@ -82,30 +81,11 @@ jobs:
             exit $code
           }
 
-  beta-portable:
+  build-windows-bundle:
     if: github.event_name == 'push' && github.ref == 'refs/heads/beta/2.0'
-    needs: [test, native-beta]
     runs-on: windows-latest
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build portable beta only
-        shell: pwsh
-        run: .\build-bundle.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Vault-beta-portable
-          path: dist/WhatsAppVault-Beta2-Portable.zip
-          if-no-files-found: error
-          retention-days: 14
-
-  build-windows-bundle:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-    needs: test
-    runs-on: windows-latest
-    permissions:
-      contents: write
 
     steps:
       - uses: actions/checkout@v4
@@ -158,14 +138,28 @@ jobs:
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
           $setup = (Resolve-Path "dist/WhatsApp-Vault-Setup-$ver.exe").Path
-          $target = Join-Path $env:RUNNER_TEMP ("Vault test " + [guid]::NewGuid())
+          $target = Join-Path $env:LOCALAPPDATA "Programs\WhatsAppVault2"
+          $old = Join-Path $env:RUNNER_TEMP "Original Vault"
+          New-Item -ItemType Directory -Path $old | Out-Null
+          Set-Content "$old\vault.db" "synthetic"
           foreach ($stage in "seed", "verify") {
-            # NSIS requires /D to be the final argument, without quotes.
-            $process = Start-Process -FilePath $setup -ArgumentList "/S /D=$target" -Wait -PassThru
+            $process = Start-Process -FilePath $setup -ArgumentList "/S /WVUPDATE=0 /D=$old" -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Setup failed with exit code $($process.ExitCode)" }
-            if (-not (Test-Path "$target\WhatsAppVault.exe")) { throw "Launcher missing" }
-            & "$target\python\python.exe" checks/installed_vault.py $stage $target $ver
-            if ($LASTEXITCODE -ne 0) { throw "Installed vault check failed at $stage" }
+            if (!(Test-Path "$target\WhatsAppVault.exe") -or (Test-Path "$old\WhatsAppVault.exe")) { throw "Wrong install location" }
+            $result = & "$target\python\python.exe" checks/installed_vault.py $stage $target $ver 2>&1
+            $code = $LASTEXITCODE
+            $result
+            if ($code) {
+              $result | Select-Object -Last 9 | ForEach-Object { Write-Output "::error::$_" }
+              throw "Installed vault check failed at $stage"
+            }
+          }
+          $before = Get-ChildItem "$target\SyntheticProfile" -File -Recurse | Get-FileHash
+          $process = Start-Process "$target\Uninstall.exe" -ArgumentList "/S _?=$target" -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or (Test-Path "$target\WhatsAppVault.exe")) { throw "Uninstall failed" }
+          if ((Get-Content "$old\vault.db") -ne "synthetic") { throw "Original profile changed" }
+          foreach ($entry in $before) {
+            if ((Get-FileHash $entry.Path).Hash -ne $entry.Hash) { throw "Profile changed" }
           }
 
       - name: Upload Windows Installer & Portable ZIP artifacts
@@ -177,41 +171,22 @@ jobs:
             dist/WhatsAppVault-Windows-Portable.zip
           retention-days: 30
 
-      - name: Publish Windows Installer & Portable ZIP to GitHub Releases
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  attach-draft:
+    if: github.ref == 'refs/heads/beta/2.0' && github.event.head_commit.message == 'Package WhatsApp Vault 2.0.0 for Windows'
+    needs: [test, native-beta, build-windows-bundle]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: WhatsAppVault-Windows-v2.0.0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $ver = "${{ steps.ver.outputs.version }}"
-          $tag = "v$ver"
-          $setupExe = "dist\WhatsApp-Vault-Setup-$ver.exe"
-          $portableZip = "dist\WhatsAppVault-Windows-Portable.zip"
-          $notes = @(
-            "WhatsApp Vault v$ver — Local WhatsApp backup for Windows."
-            ""
-            "### Downloads"
-            "- **WhatsApp-Vault-Setup-$ver.exe** — Recommended one-click per-user Windows installer (no admin rights required; adds Start Menu & Desktop shortcuts; bundles Python 3.12 + pymobiledevice3)."
-            "- **WhatsAppVault-Windows-Portable.zip** — Unzip-and-run portable folder edition."
-            ""
-            "### Coworker Setup (2 Steps)"
-            "1. Install the free **Apple Devices** app from the Microsoft Store (one-time, for Apple's official iPhone USB driver)."
-            "2. Run **WhatsApp-Vault-Setup-$ver.exe** and launch **WhatsApp Vault**."
-          ) -join "`n"
-
-          $ErrorActionPreference = "Continue"
-          gh release view $tag *> $null
-          $exists = ($LASTEXITCODE -eq 0)
-          $ErrorActionPreference = "Stop"
-
-          if ($exists) {
-            Write-Host "Updating existing GitHub Release $tag ..."
-            gh release upload $tag $setupExe $portableZip --clobber
-            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
-            gh release edit $tag --title "WhatsApp Vault $tag" --notes $notes --latest
-            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
-          } else {
-            Write-Host "Creating GitHub Release $tag ..."
-            gh release create $tag $setupExe $portableZip --target "${{ github.sha }}" --title "WhatsApp Vault $tag" --notes $notes --latest
-            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
-          }
+          set -eu
+          gh api repos/$GH_REPO/releases/501193196 | jq -e '.draft and .tag_name=="v2.0.0" and (.assets | length)==0'
+          unzip -tq WhatsAppVault-Windows-Portable.zip
+          sha256sum WhatsApp-Vault-Setup-2.0.0.exe WhatsAppVault-Windows-Portable.zip
+          gh release upload v2.0.0 WhatsApp-Vault-Setup-2.0.0.exe WhatsAppVault-Windows-Portable.zip

@@ -35,6 +35,7 @@ def main():
     assert 'id="ai-refresh-btn"' in page and (package / "archive_reuse.py").is_file()
     for module in ("picker_refresh.py", "picker_validation.py", "original_sources.py", "original_matching.py"):
         assert (package / module).is_file()
+    root = root / "SyntheticProfile"
     config = VaultConfig(data_dir=root, open_browser=False)
     if config.db_path.exists() != (args.stage == "verify"):
         raise RuntimeError("Expected a fresh test directory on install and the original database on reinstall")
@@ -53,8 +54,8 @@ def main():
         assert stored and app.media_store.verify_file(stored["rel_path"], stored["sha256"])
         assert db.check_integrity()["ok"]
         report = build_ai_archive(db, app.ai_archive_dir)
-        assert report.messages_indexed == 1 and report.months_total == 1
-        assert report.messages_reused == (1 if args.stage == "verify" else 0)
+        assert report.messages_indexed == 0  # The selected scope is empty.
+        assert report.messages_reused == 0
         assert build_ai_archive(db, app.ai_archive_dir).files_written == 0
         if args.stage == "seed":
             db.set_sync_filter(mode="selected", allowed_chat_ids=[hits[0]["chat_id"]])

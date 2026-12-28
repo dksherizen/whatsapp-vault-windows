@@ -530,7 +530,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
 
     async Task FindSaved(){
         int request=++scanRequest;
-        Say("SourceInfo","Looking for backups saved by this beta…");
+        Say("SourceInfo","Looking for backups saved by Vault…");
         Row result;
         try { result=await Api("usb/staged?summary=1"); }
         catch {
@@ -548,7 +548,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(S(r,"path")==wanted)sources.SelectedItem=item;
         }
         if(sources.Items.Count==1 && readyPath=="")sources.SelectedIndex=0;
-        string info=sources.Items.Count==0?"No completed backups found in this beta profile.":
+        string info=sources.Items.Count==0?"No completed backups found in this 2.0 profile.":
             sources.Items.Count+" saved here. "+(sources.SelectedIndex<0?"Choose a backup below.":"Review the selected backup below.");
         if(usbBusy)info="Vault is busy. A backup being updated may be unavailable until the iPhone finishes. This list will refresh automatically.";
         else if(On(result,"incomplete"))info+=" An unfinished backup cannot be imported.";
@@ -582,7 +582,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
     }
     void BindBackup() {
         Click("Previous",async()=>{
-            if(!Confirm("Copy all saved chats, messages and available original files from the previous Windows Vault on this PC?\n\nThis works only in an empty local beta. The old vault and backups stay in place. No cloud upload or phone connection will start."))return;
+            if(!Confirm("Copy all saved chats, messages and available original files from the previous Windows Vault on this PC?\n\nThis works only in an empty local 2.0 vault. The old vault and backups stay in place. No cloud upload or phone connection will start."))return;
             Say("PreviousInfo","Copying and verifying originals. Large vaults can take several minutes. Leave Vault open.");
             try{
                 var result=await Api("import/previous-vault",new {confirm=true});
