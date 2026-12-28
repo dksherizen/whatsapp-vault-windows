@@ -250,13 +250,20 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
     # local queue until their blobs are available, without blocking other chats.
     media_copied = 0
     ready_shas = set()
+    exhausted_locks = set()
+    parallel = bool(db.get_setting("sync_v2_id")) and len(payload["media"]) >= 32
     def copy_one(media):
         sha, rel = media["sha256"], media["rel_path"]
         try:
             src = _media_path(db.media_store.root, sha, rel)
             dst = _media_path(remote_media_dir, sha, rel)
             return sha, _copy_verified_blob(src, dst, sha, outgoing=True)
-        except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError, ValueError):
+        except PermissionError:
+            # A sequential copy already exhausted the Windows lock backoff.
+            if not parallel:
+                exhausted_locks.add(sha)
+            return None, False
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError):
             return None, False
 
     def collect(results):
@@ -266,13 +273,17 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path) -> dict[str, Any]:
                 ready_shas.add(sha)
                 media_copied += int(copied)
 
-    if db.get_setting("sync_v2_id") and len(payload["media"]) >= 32:
+    if parallel:
         with ThreadPoolExecutor(max_workers=6) as workers:
             collect(workers.map(copy_one, payload["media"]))
-        # Retry any deferred items serially after concurrent directory creation.
-        collect(map(copy_one, (m for m in payload["media"] if m["sha256"] not in ready_shas)))
     else:
         collect(map(copy_one, payload["media"]))
+    # Other PCs can race even a small sequential batch. Revalidate deferred
+    # paths and hashes once before leaving them queued for the next pass.
+    if db.get_setting("sync_v2_id") and len(ready_shas) + len(exhausted_locks) < len(payload["media"]):
+        time.sleep(.05)
+        collect(map(copy_one, (m for m in payload["media"]
+                               if m["sha256"] not in ready_shas and m["sha256"] not in exhausted_locks)))
 
     # The initial beta bundle must also carry selected chats without messages.
     if db.get_setting("sync_v2_id") and payload["messages"] and not db.get_applied_bundle_ids():

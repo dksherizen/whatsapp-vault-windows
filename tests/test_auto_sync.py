@@ -88,3 +88,26 @@ def test_staging_under_deep_cloud_path(peers):
     assert b.auto_sync()["report"]["media_pulled"] == 1
     check(b.db, 1, 1)
     assert not list(deep.rglob("*.tmp"))
+
+
+def test_small_batch_transient_deferral(peers):
+    from whatsapp_vault import cloud_sync
+
+    a, b, folder = peers
+    for app in (a, b):
+        connect_beta(app.db, str(folder))
+    seed(a.db, 0, 1, 1)
+    copy = cloud_sync._copy_verified_blob
+    attempts = []
+
+    def delayed(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise FileNotFoundError()
+        return copy(*args, **kwargs)
+
+    with patch.object(cloud_sync, "_copy_verified_blob", delayed):
+        assert a.auto_sync()["state"] == "checked"
+    assert len(attempts) == 2
+    assert b.auto_sync()["report"]["media_pulled"] == 1
+    check(b.db, 1, 1)
