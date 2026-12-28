@@ -59,10 +59,19 @@ def trial(local,remote,step,files):
             print(i,"pulled",r.messages_pulled,"pushed",r.messages_pushed,"seconds",round(perf_counter()-t,2),"cpu",round(process_time()-cpu,2))
             assert not r.bundles_pending
             check(p,4*step,files)
+        # The per-PC heartbeat advances on every pass. All original data and
+        # generated page bytes must remain unchanged on an idle sync.
+        statuses = list((remote/'status').glob('PC-*.json'))
+        assert len(statuses) == len(peers) and len(list((remote/'Chats').glob('PC-*/index.json'))) == len(peers)
+        def stable_files():
+            return {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in remote.rglob('*')
+                    if p.is_file() and p not in statuses}
+        after = stable_files()
+        assert before.items() <= after.items()
         for p in peers:
             r=sync(p,remote)
-            assert not (r.messages_pulled or r.messages_pushed or r.bundles_pending)
-        assert before=={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in remote.rglob('*') if p.is_file()}
+            assert not (r.messages_pulled or r.messages_pushed or r.bundles_pending or r.ai_archive_files_written)
+        assert after == stable_files()
         print("PASS 4 databases",step*4,"unique messages",files,"originals",len(before),"stable files")
         seed(peers[2],4*step,4*step+11,0)
         assert sync(peers[2],remote).messages_pushed==11

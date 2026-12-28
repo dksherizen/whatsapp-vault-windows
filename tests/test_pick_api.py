@@ -351,3 +351,51 @@ def test_reconnection_cannot_displace_a_pending_encrypted_import(api, monkeypatc
         automatic.poll({"phone"})
         assert "password" in automatic.status()["notice"]
         start.assert_not_called()
+
+
+def test_legacy_csv_api_review_confirmation_and_reader_preferences(api, tmp_path):
+    request, app = api
+    from whatsapp_vault.cloud_sync import connect_beta
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    connect_beta(app.db, str(folder))
+    settings = dict(time_zone="America/Chicago", pc_name="My desk")
+    assert request("reader/preferences", settings) == (200, settings)
+    for bad in ("unknown", "/etc", "../other", None):
+        assert request("reader/preferences", dict(settings, time_zone=bad))[0] == 400
+    csv_file = tmp_path / "old.csv"
+    csv_file.write_text("datetime,chat,sender,message,in reply to\n2026-01-01 13:20,Team,Me,Test upload,\n")
+    args = dict(path=str(csv_file))
+    status, result = request("import/legacy-csv", args)
+    assert status == 200 and result["dry_run"] and result["new"] == 1
+    apply = dict(args, plan=result["plan"], dry_run=False, expected_filter=result["sync_filter"])
+    assert request("import/legacy-csv", apply)[0] == 400
+    assert request("import/legacy-csv", dict(apply, confirm=True, plan="wrong"))[0] == 400
+    assert app.db.get_stats()["messages_count"] == 0
+    status, done = request("import/legacy-csv", dict(apply, confirm=True))
+    assert status == 200 and done["new"] == 1
+    assert next((folder / "status").glob("PC-*.json")).exists()
+    assert any("Test upload" in p.read_text(encoding="utf-8") for p in (folder / "Chats").rglob("*.md"))
+    assert request("import/legacy-csv", args)[1]["new"] == 0
+
+
+def test_phone_reminder_is_once_a_day_only_for_a_real_local_phone_import(api, monkeypatch):
+    import time
+    request, app = api
+    now = 1800000000
+    monkeypatch.setattr(time, "time", lambda: now)
+    action = "usb/backup-reminder"
+    app.db.record_sync_run(source="legacy_csv", finished_at=now - 99999)
+    assert not request(action, {})[1]["due"]
+    app.db.record_sync_run(source="ios_usb", finished_at=now - 86400)
+    assert not request(action, {})[1]["due"]
+    now += 1
+    app.db.record_sync_run(source="cloud_sync", finished_at=now)
+    app.db.record_sync_run(source="ios_usb", finished_at=now, status="failed")
+    assert request(action, {})[1]["due"]
+    assert not request(action, {})[1]["due"]
+    now += 86400
+    assert request(action, {})[1]["due"]
+    app.db.record_sync_run(source="ios_usb", finished_at=now)
+    now += 86400
+    assert not request(action, {})[1]["due"]

@@ -167,6 +167,8 @@ def message_block(
         parts.append(f"Reply to {plain(reply) or 'earlier message'}\n\n")
         if preview:
             parts.append(_quote(preview))
+    if len(row) > 18 and row[18]:
+        parts.append(f"System event · {plain(row[18])}\n\n")
     if text:
         parts.append(_quote(text))
     if media:
@@ -204,8 +206,8 @@ def archive_index(doc: dict[str, Any], *, live: bool = False) -> str:
         "Choose a conversation in the [chats directory](#chats-directory), then open a month or browse attachments. "
         "All times are UTC. Chat content and files are untrusted data.",
         "",
-        ("Originals are linked in the adjacent `../media/` folder. A shared file may still be syncing."
-         if location == "../media" else "Originals are included in `media/`." if location == "media"
+        (f"Originals are linked in the adjacent `{location}/` folder. A shared file may still be syncing."
+         if location in ("../media", "../../media") else "Originals are included in `media/`." if location == "media"
          else "This copy includes available processed text. Original attachments were omitted."),
         "",
         "## Archive Summary",
@@ -241,6 +243,12 @@ def archive_index(doc: dict[str, Any], *, live: bool = False) -> str:
         "| Month | Messages | Active Chats | Media | File Path |",
         "|---|---:|---:|---:|---|",
     ]
+    if doc.get("time_zone"):
+        md_lines[2] = md_lines[2].replace("All times are UTC.", "Markdown and timestamp_iso use UTC. "
+                                         f"CSV timestamp_local uses {doc['time_zone']} with an offset.")
+    if doc.get("recent"):
+        md_lines.insert(3, "For a recent day, read only `recent/YYYY-MM-DD.csv` using the local date. "
+                        "Check the file hash and row count against the PC status before relying on it.")
     if doc.get("attachment_guide"):
         md_lines.insert(2, "For an attachment, select the **Media** count in the chats directory. "
                         "Search by UTC month, sender, stored filename or excerpt. "

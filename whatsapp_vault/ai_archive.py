@@ -23,8 +23,10 @@ from . import ai_markdown as md
 from .archive_reuse import ArchiveReuse, month_bounds
 from .db import VaultDB, format_media_ai_text
 from .media import valid_media_path
+from .reader import DEFAULT_ZONE, RECENT_DAYS, zone
+from .system_events import event_label
 
-MESSAGE_CSV_COLUMNS = [
+BUNDLE_CSV_COLUMNS = [
     "timestamp_iso",
     "date",
     "time",
@@ -43,6 +45,9 @@ MESSAGE_CSV_COLUMNS = [
     "media_ai_text",
     "message_id",
 ]
+
+# Keep portable-v1 ZIPs compatible with existing verifiers.
+MESSAGE_CSV_COLUMNS = BUNDLE_CSV_COLUMNS + ["timestamp_local", "system_event", "source"]
 
 CHATS_INDEX_COLUMNS = [
     "chat_id",
@@ -87,6 +92,7 @@ class AIArchiveReport:
     media_enriched: int = 0
     months_reused: int = 0
     messages_reused: int = 0
+    reader_info: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -183,12 +189,16 @@ class _Snapshot:
 class _MessageFiles:
     """Spool every view with one shared buffer budget and one source cursor."""
 
-    def __init__(self, scratch: Path, snapshot: _Snapshot | None, *, indexed: bool) -> None:
+    def __init__(self, scratch: Path, snapshot: _Snapshot | None, *, indexed: bool, time_zone=DEFAULT_ZONE, recent_day=None) -> None:
         self.scratch = scratch
         self.snapshot = snapshot
         self.indexed = indexed
+        self.zone = zone(time_zone) if indexed else None
+        self.recent_day = recent_day
+        self.recent = {}
+        self.columns = MESSAGE_CSV_COLUMNS if indexed else BUNDLE_CSV_COLUMNS
         self.media_month: dict[int, str] = {}
-        self.media_root = "../../../media" if snapshot is None else (
+        self.media_root = ("../../../../media" if recent_day is not None else "../../../media") if snapshot is None else (
             "../../media" if snapshot.include_media else None
         )
         self.paths: dict[str, Path] = {}
@@ -197,8 +207,35 @@ class _MessageFiles:
         self.last_day: dict[int, str] = {}
         self.line = io.StringIO(newline="")
         self.writer = csv.writer(self.line)
-        self.writer.writerow(MESSAGE_CSV_COLUMNS)
+        self.writer.writerow(self.columns)
         self.header = self.line.getvalue().encode("utf-8")
+
+    def project(self, message, chat):
+        row = message_csv_row(message, chat)
+        if self.zone:
+            local = (_EPOCH + timedelta(seconds=message["timestamp"])).astimezone(self.zone)
+            row.extend([local.isoformat(timespec="seconds"), event_label(message), message.get("source", "")])
+        return row
+
+    def recent_files(self, query, chats):
+        """Read a bounded window from the same SQLite snapshot as the monthly pages."""
+        if self.recent_day is None:
+            return
+        first = self.recent_day - timedelta(days=RECENT_DAYS - 1)
+        for offset in range(RECENT_DAYS):
+            day = (first + timedelta(days=offset)).isoformat()
+            rel = f"recent/{day}.csv"
+            self.recent[rel] = 0
+            self._append(rel, b"", self.header)
+        start = datetime.combine(first, datetime.min.time(), self.zone)
+        end = start + timedelta(days=RECENT_DAYS)
+        for message in query(bounds=(start.timestamp() - 0.000001, end.timestamp())):
+            chat = chats[message["chat_id"]]
+            row = self.project(message, chat)
+            rel = f"recent/{row[len(BUNDLE_CSV_COLUMNS)][:10]}.csv"
+            if rel in self.recent:
+                self._csv(rel, chat, row, True)
+                self.recent[rel] += 1
 
     def _append(self, rel: str, data: bytes, header: bytes = b"") -> None:
         if rel not in self.paths:
@@ -349,7 +386,7 @@ def _collect_rows(
                     if progress and count % 5000 == 0:
                         progress(f"Indexing archive messages: {count:,} read…")
                     cid = message["chat_id"]
-                    row = message_csv_row(message, by_id[cid])
+                    row = files.project(message, by_id[cid])
                     month = row[0][:7]
                     if target and month != target:
                         continue
@@ -363,7 +400,8 @@ def _collect_rows(
                 progress(f"Updating {len(media_chats):,} changed attachment lists…")
             for message in query(media_chats=media_chats):
                 cid = message["chat_id"]
-                files.add_media(stats[cid], message_csv_row(message, by_id[cid]), message)
+                files.add_media(stats[cid], files.project(message, by_id[cid]), message)
+        files.recent_files(query, by_id)
     files.flush()
     return results
 
@@ -454,7 +492,7 @@ def build_ai_archive(
     portable: bool = False,
     allowed_chat_ids: Optional[Iterable[int]] = None,
     progress: Callable[[str], None] | None = None,
-    automatic: bool = False,
+    automatic: bool = False, recent_day=None,
 ) -> AIArchiveReport:
     """Build or incrementally refresh the Markdown and CSV archive at target_dir.
 
@@ -470,7 +508,7 @@ def build_ai_archive(
     with tempfile.TemporaryDirectory(prefix="wavault-csv-") as tmp:
         report = _build_archive(
             db, root, Path(tmp),
-            full_rebuild, portable, allowed_chat_ids, progress=progress, automatic=automatic,
+            full_rebuild, portable, allowed_chat_ids, progress=progress, automatic=automatic, recent_day=recent_day,
         )
     return report
 
@@ -489,7 +527,7 @@ def _build_archive(
     db: VaultDB, root: Path, scratch: Path, full_rebuild: bool, portable: bool,
     allowed_chat_ids: Optional[Iterable[int]], snapshot: _Snapshot | None = None,
     progress: Callable[[str], None] | None = None,
-    automatic: bool = False,
+    automatic: bool = False, recent_day=None,
 ) -> AIArchiveReport:
     _check_target(root / ".ai-archive-state.json")
     root.mkdir(parents=True, exist_ok=True)
@@ -534,19 +572,20 @@ def _build_archive(
 
     # Summaries live only in the private vault. Local and shared targets have independent checkpoints.
     key = "archive_receipts." + ("local" if root == db.db_path.parent / "ai-archive" else "mirror")
+    time_zone = db.get_setting("archive_time_zone") or DEFAULT_ZONE
     reuse = None
     saved = ""
     if not portable and snapshot is None:
         saved = db.get_setting(key)
         cache = db.get_setting(key + ".delta")
-        reuse = ArchiveReuse(saved, prev_hashes, is_filtered, cache)
+        reuse = ArchiveReuse(saved, prev_hashes, is_filtered, cache, time_zone)
     # An iterator must survive a repair pass without silently becoming empty.
     if allowed_chat_ids is not None:
         allowed_chat_ids = tuple(allowed_chat_ids)
     # Full ZIP bundles keep the original, strictly verified Markdown layout.
     # Live, shared and standalone assistant folders use the new media catalog.
     indexed = not portable or snapshot is not None
-    files = _MessageFiles(scratch, snapshot, indexed=indexed)
+    files = _MessageFiles(scratch, snapshot, indexed=indexed, time_zone=time_zone, recent_day=recent_day)
     rows = _collect_rows(db, allowed_chat_ids, files, reuse, progress)
     if progress:
         progress("Verifying previously saved AI archive pages…")
@@ -555,8 +594,8 @@ def _build_archive(
     if reuse and not all(verified(path, digest) for path, digest in reuse.reused.items()):
         for path in files.paths.values():
             path.unlink(missing_ok=True)
-        files = _MessageFiles(scratch, snapshot, indexed=indexed)
-        reuse = ArchiveReuse("", {}, is_filtered)
+        files = _MessageFiles(scratch, snapshot, indexed=indexed, time_zone=time_zone, recent_day=recent_day)
+        reuse = ArchiveReuse("", {}, is_filtered, time_zone=time_zone)
         rows = _collect_rows(db, allowed_chat_ids, files, reuse, progress)
     if reuse:
         new_hashes.update(reuse.reused)
@@ -568,6 +607,9 @@ def _build_archive(
         write_if_changed(rel, path)
     messages_indexed = sum(m["message_count"] for m in months_manifest)
     total_media_refs = sum(st["media_count"] for st in chat_stats.values())
+    if indexed:
+        for month in months_manifest:
+            month.update(row_count=month["message_count"], sha256=new_hashes[month["file_path"]])
     months_index_rows = [[entry[key] for key in MONTHS_INDEX_COLUMNS] for entry in months_manifest]
     months_sorted = [entry["month"] for entry in months_manifest]
     chats_index_rows: list[list[Any]] = []
@@ -616,6 +658,11 @@ def _build_archive(
         })
         if indexed:
             chats_manifest[-1]["media_months"] = st["media_months"]
+            if reuse:
+                chats_manifest[-1]["monthly_checksums"] = [
+                    dict(file_path=rel, row_count=reuse.data["months"][month][str(cid)]["count"],
+                         sha256=new_hashes[rel]) for month, rel in zip(c_months, monthly_paths)
+                ]
 
     # 3. Write chats_index.csv and months_index.csv
     write_if_changed("chats_index.csv", _render_csv(CHATS_INDEX_COLUMNS, chats_index_rows))
@@ -644,7 +691,8 @@ def _build_archive(
     index_doc = {
         "schema_version": 1,
         "markdown_version": 1,
-        "media_location": "../media" if snapshot is None else ("media" if snapshot.include_media else None),
+        "media_location": ("../../media" if recent_day is not None else "../media") if snapshot is None else (
+            "media" if snapshot.include_media else None),
         "generated_by": "WhatsApp Vault",
         "updated_at": updated_iso,
         "sync_scope": "selected" if is_filtered else "all",
@@ -664,10 +712,15 @@ def _build_archive(
             "first_message_iso": first_global_iso,
             "last_message_iso": last_global_iso,
         },
-        "columns": MESSAGE_CSV_COLUMNS,
+        "columns": files.columns,
         "months": months_manifest,
         "chats": chats_manifest,
     }
+    if indexed:
+        index_doc["time_zone"] = time_zone
+    if recent_day is not None:
+        index_doc["recent"] = [dict(file_path=rel, row_count=count, sha256=new_hashes[rel])
+                               for rel, count in files.recent.items()]
     if "AGENTS.md" in new_hashes:
         index_doc["attachment_guide"] = "AGENTS.md"
     write_if_changed("index.json", json.dumps(index_doc, ensure_ascii=False, indent=2) + "\n")
@@ -691,6 +744,17 @@ def _build_archive(
         folders = local_folders
     else:
         stale, folders = _stale_files(root, new_hashes)
+    if recent_day is not None:
+        recent_dir = root / "recent"
+        _check_target(recent_dir)
+        if recent_dir.is_dir():
+            for page in recent_dir.iterdir():
+                # Only the reserved daily filenames can expire from this generated view.
+                rel = "recent/" + page.name
+                if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.csv", page.name) and rel not in new_hashes:
+                    _check_target(page)
+                    if page.is_file():
+                        stale.append(page)
     if files_written or stale:
         _atomic_write_text(state_file, '{"complete":false}\n')
         for number, (path, content) in enumerate(files_written.items(), 1):
@@ -732,8 +796,14 @@ def _build_archive(
                 settings[key + ".delta"] = delta
         db.set_settings(settings)
 
+    info = {}
+    if recent_day is not None:
+        info = dict(pc_id=root.name, local_day=recent_day.isoformat(), time_zone=time_zone,
+                    index_sha256=new_hashes["index.json"], sync_scope=index_doc["sync_scope"],
+                    total_chats=len(chat_stats), total_messages=messages_indexed,
+                    newest_message_at=last_global_iso or None, recent=index_doc["recent"])
     return AIArchiveReport(
-        target_dir=str(root),
+        target_dir=str(root), reader_info=info,
         months_total=len(months_sorted),
         months_reused=reuse.months_reused if reuse else 0,
         messages_reused=reuse.messages_reused if reuse else 0,

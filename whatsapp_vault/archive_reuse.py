@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone
 
 # Bump on a change to the page format, independent of the desktop app version.
-_FORMAT = 2
+_FORMAT = 3
 # A Media.md layout change can reuse the saved chat/month totals, CSVs and
 # transcripts. Only re-read the rows with attachments on the first refresh.
 _MEDIA_FORMAT = 1
@@ -26,14 +26,14 @@ def month_bounds(month):
 
 
 class ArchiveReuse:
-    def __init__(self, saved, previous, filtered, cache=""):
+    def __init__(self, saved, previous, filtered, cache="", time_zone=None):
         self.previous = previous
         self.filtered = filtered
         self.months_reused = self.messages_reused = 0
         self.reused = {}
         self.dirty = {}
         self.old = {}
-        self.data = {"format": _FORMAT, "media_format": _MEDIA_FORMAT, "filtered": filtered, "months": {}}
+        self.data = {"format": _FORMAT, "time_zone": time_zone, "media_format": _MEDIA_FORMAT, "filtered": filtered, "months": {}}
         self.media = {}
         self.stamps = {}
         self.old_stamps = {}
@@ -43,7 +43,7 @@ class ArchiveReuse:
             cached = json.loads(cache)
             # A private receipt binds both the summary and the exact public
             # path/hash map. Never restore metadata supplied by a sync client.
-            if (cached["format"] == _FORMAT and cached["filtered"] == filtered
+            if (cached["format"] == _FORMAT and cached["filtered"] == filtered and cached.get("time_zone") == time_zone
                     and saved == self._receipts(cached, previous)):
                 self.old = cached
                 self.old_stamps = cached.get("stamps", {})
@@ -105,7 +105,7 @@ class ArchiveReuse:
         if sha:
             part["media"] += 1
             part["links"] += bool(message["media_rel_path"])
-            if row[-2]:
+            if row[15]:  # media_ai_text precedes the additive reader columns
                 part["enriched"] += 1
                 kind = (message["kind"] or "").lower()
                 if kind in ("voice", "image", "document"):

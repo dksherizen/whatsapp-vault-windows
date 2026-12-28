@@ -905,7 +905,7 @@ def _message_cursor(
     """Stream optional Core Data relationships without retaining archive-wide dictionaries."""
     columns = (
         "ZCHATSESSION", "ZSTANZAID", "ZISFROMME", "ZMESSAGEDATE", "ZTEXT",
-        "ZMESSAGETYPE", "ZFROMJID", "ZPUSHNAME", "ZGROUPMEMBER",
+        "ZMESSAGETYPE", "ZFROMJID", "ZPUSHNAME", "ZGROUPMEMBER", "ZGROUPEVENTTYPE",
     )
     fields = [f"m.{c}" if c in msg_cols else f"NULL AS {c}" for c in columns]
     joins = []
@@ -1371,7 +1371,9 @@ def import_chatstorage_sqlite(
                 # Parent and attachment metadata are joined only for the current message.
                 reply_ext_id = row["parent_stanza"]
                 reply_preview = row["parent_text"] or ""
-                if existing is not None:
+                # A newer reader can recover an event subtype missing in older vaults.
+                event = row["ZGROUPEVENTTYPE"] if row["ZMESSAGETYPE"] == 6 else None
+                if existing is not None and event is None:
                     old_name, has_reply = existing
                     if (has_reply or not reply_preview) and not _needs_sender_name_repair(
                         old_name, sender_name, chat_title=sess["title"], is_group=sess["is_group"],
@@ -1452,6 +1454,7 @@ def import_chatstorage_sqlite(
                     timestamp=ts,
                     body=body,
                     message_type=msg_type,
+                    ios_group_event=event if type(event) is int else None,
                     reply_to_external_id=reply_ext_id,
                     reply_preview=reply_preview,
                     media_sha256=media_sha,

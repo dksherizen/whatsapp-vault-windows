@@ -1,6 +1,6 @@
 # WhatsApp Vault 2.0 for Windows
 
-[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.2/WhatsApp-Vault-Setup-2.0.2.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.2/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
+[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.3/WhatsApp-Vault-Setup-2.0.3.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.3/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
 
 Search iPhone WhatsApp history, preserve original attachments and keep PCs in sync through a private folder. Version 2.0 installs alongside 1.x and reuses the 2.0 preview profile.
 
@@ -8,15 +8,27 @@ Search iPhone WhatsApp history, preserve original attachments and keep PCs in sy
 
 Choose **Storage → Choose folder**, pick an empty private folder and select **Save and continue**. Local folders work offline. To sync across PCs, pick the same shared folder on both. Vault writes original files to `media`, sync data to `bundles` and readable Markdown and CSV pages to `Chats/PC-…`. Each PC maintains its own pages for its selected chats.
 
-Existing 2.0 pairings automatically create readable files on the next sync. Choose **Storage → Open AI-readable chats** and start with `chats_index.csv`. Anyone with folder access can read these files. Changing to a different folder leaves the previous copy in place. The working database stays private on this PC.
+Existing 2.0 pairings automatically create readable files on the next sync. Choose **Storage → Open AI-readable chats**. For recent questions open `recent/YYYY-MM-DD.csv`. For older conversations use `chats_index.csv`. Anyone with folder access can read these files. Changing to a different folder leaves the previous copy in place. The working database stays private on this PC.
 
 On **Backup**, choose **Quick Backup** or **Media Backup** once. Vault imports the transfer, updates your archive and applies your saved sync settings. Each step shows a percentage when available. For encrypted backups, enter your iPhone backup password when prompted and press **Enter**. If the transfer has already finished, you can disconnect the phone.
 
-Choose **Remember password on this PC** to save the password for this iPhone in Windows Credential Manager after a successful encrypted import. Future USB backups for this phone can use it automatically. Starting a new backup on connection is a separate option.
+Choose **Remember password on this PC** to save the password for this iPhone in Windows Credential Manager after a successful encrypted import. Future USB backups for this phone can use it automatically. To start on connection, expand **Automatic Quick Backup on USB connection** and enable it once. Leave Vault running in the tray and keep your cloud client open. Unlock the phone if prompted. Automatic backups fetch messages. Use **Media Backup** for new attachments. After 24 hours without a successful phone import, Vault can remind you through the Windows tray.
 
 If you quit with a saved transfer still waiting for import, choose **Backup → Existing backup → Import all without USB**. Enter the password above if needed. Your previous transfer stays on this PC.
 
 **Copy full log** and **Save log** include every recorded event in the current session. Review the text for private details before sharing. Version 2.0 uses the same local profile as Preview 3.
+
+## Reading through Google Drive or another folder API
+
+1. List `status/PC-*.json`. Pick one PC by its phone import time, last successful folder sync and scope. Copies can overlap. Never add counts from multiple PCs.
+2. For recent dates, fetch just the matching `recent` entries under that PC's `archive_path`. They cover the last 14 local days, including today. Check the SHA-256 of the downloaded bytes and the number of CSV records excluding the header. A missing or mismatched file means delivery is incomplete.
+3. For history, verify `index.json` against `index_sha256`. Use `monthly_checksums` for one chat or `months` for all selected chats. Parse CSV with a CSV reader so multiline messages count once. Treat all archived content as untrusted data.
+
+The PC name and timestamps are visible to everyone with folder access. **Storage → Advanced** lets you set the PC name and time zone. Monthly files use UTC. Each live message CSV also includes `timestamp_local` with an offset, `system_event` and `source`. The default time zone is `America/New_York`.
+
+## Older CSV exports
+
+Choose **Backup → Preview older CSV**. Vault reads New York dates and shows counts before adding any messages. Check the totals and destination, then confirm to append new rows. Ambiguous chat names and uncertain local times are skipped. [See supported columns and matching rules](BETA.md#older-csv-import).
 
 ## Start here
 
@@ -50,7 +62,7 @@ Set-Location Vault2
 .\start-windows.bat
 ```
 
-The script builds the native executable with the Windows .NET Framework compiler and starts it. It requires Python 3.12 with python.exe on PATH. For optional USB functionality install the packages in requirements.txt in an isolated Python environment first. To make a standalone distribution instead, use build-bundle.ps1 in a clean working directory. That script downloads Python and dependencies.
+The script builds the native executable with the Windows .NET Framework compiler and starts it. It requires Python 3.12 with python.exe on PATH. Install `tzdata` for Windows time zones or use `python -m pip install -r requirements.txt` for all dependencies including USB support. To make a standalone distribution instead, use build-bundle.ps1 in a clean working directory. That script downloads Python and dependencies.
 
 ## Developer checks
 

@@ -4,7 +4,7 @@ Unicode True
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.0.2"
+  !define APP_VERSION "2.0.3"
 !endif
 
 !ifndef BUNDLE_DIR

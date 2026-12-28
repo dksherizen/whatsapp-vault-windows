@@ -61,7 +61,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.2')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.3')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 Wait-View {$win.FindName('Stage').Text.Contains('100%') -and $win.FindName('ReadyPanel').IsVisible}
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedItem.Tag.udid -eq 'SAMPLE'}
@@ -87,6 +87,12 @@ $win.FindName('AutoStatus').Text=''
 $next.SetValue($app,[DateTime]::UtcNow)
 Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Folder checked') -and !$win.IsVisible}
 Wait-View {$win.FindName('Selection').Items.Count -eq 2 -and $win.FindName('Coverage').Text.Contains('321 messages') -and !$win.IsVisible}
+Wait-View {$win.FindName('ReaderZone').Text -eq 'America/New_York' -and $win.FindName('ReaderName').Text.Length -gt 0}
+$win.FindName('ReaderName').Text='Sample PC'
+$win.FindName('ReaderZone').Text='America/Chicago'
+Invoke-VaultButton SaveReader
+Wait-View {$win.FindName('ReaderNotice').Text.StartsWith('Saved.')}
+Wait-View {[Math]::Round(($next.GetValue($app)-[DateTime]::UtcNow).TotalSeconds) -in 285..300}
 $win.FindName('Patterns').Text='unsaved'
 $next.SetValue($app,[DateTime]::UtcNow)
 Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Auto sync paused') -and $win.FindName('Patterns').Text -eq 'unsaved'}
@@ -97,6 +103,11 @@ $win.FindName('Patterns').Text=''
 $win.FindName('Tabs').SelectedIndex=1
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('PasswordHint').Text.Contains('press Enter')}
 Wait-View {$win.FindName('KeepPassword').IsVisible -and !$win.FindName('KeepPassword').IsChecked}
+Wait-View {$win.FindName('LegacyCsv').IsEnabled}
+$reminders=[System.Collections.Generic.List[string]]::new()
+$type.GetField('BackupReminder',$flags).SetValue($app,[Action[string]]{ param($message) $reminders.Add($message) })
+$checkReminder=$type.GetMethod('CheckReminder',$flags).Invoke($app,@())
+Wait-View {$checkReminder.IsCompleted -and $reminders.Count -eq 1 -and $reminders[0].Contains('waiting for your password')}
 $win.FindName('KeepPassword').IsChecked=$true
 $win.FindName('Password').Password='test-only'
 $keyArgs=[Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice,[Windows.PresentationSource]::FromVisual($win),[Environment]::TickCount,[Windows.Input.Key]::Enter)

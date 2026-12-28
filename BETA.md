@@ -1,6 +1,6 @@
-# WhatsApp Vault 2.0.2 for Windows
+# WhatsApp Vault 2.0.3 for Windows
 
-For a source checkout, run start-windows.bat with Python 3.12 installed. For a portable build, extract the whole ZIP to a fresh local folder. Start WhatsAppVault.exe. The python and whatsapp_vault directories must remain alongside the program. The installer adds a separate WhatsApp Vault 2.0 shortcut. This build has no in-app release checks or installation options.
+For a source checkout, install Python 3.12 and the packages in requirements.txt, then run start-windows.bat. For a portable build, extract the whole ZIP to a fresh local folder. Start WhatsAppVault.exe. The python and whatsapp_vault directories must remain alongside the program. The installer adds a separate WhatsApp Vault 2.0 shortcut. This build has no in-app release checks or installation options.
 
 The separate local profile lives under %LOCALAPPDATA%\WhatsAppVault-Beta2. An empty list on first launch is expected. There is no automatic import of the installed vault. Closing hides the window. Use Quit Vault 2.0 in the tray to exit.
 
@@ -20,14 +20,39 @@ Wait for any running import to finish before switching versions. Quit the prior 
 
 **Advanced** shows the local profile folder and total counts. Use **Open working copy** to find vault.db and the media folder. Keep them together on this PC. The separate outgoing selection shows what may be sent. **Privacy settings** opens the privacy controls.
 
-1. Choose **Choose folder**, pick a private synced folder, review the destination and counts, then select **Save and continue**. Sync starts immediately. **Change location** leaves previous files intact. Existing 2.0 pairings automatically create readable files under `Chats/PC-…` during sync. **Open AI-readable chats** opens this PC’s index and monthly files. Start with `chats_index.csv`, then use just the relevant chat and month. Pages are regenerated from this PC’s outgoing selection. Do not edit generated files. The folder is unencrypted.
+1. Choose **Choose folder**, pick a private synced folder, review the destination and counts, then select **Save and continue**. Sync starts immediately. **Change location** leaves previous files intact. Existing 2.0 pairings automatically create readable files under `Chats/PC-…` during sync. **Open AI-readable chats** opens this PC’s index and monthly files. For the last 14 days use `recent/YYYY-MM-DD.csv`. For history start with `chats_index.csv`, then use just the relevant chat and month. Pages are regenerated from this PC’s outgoing selection. Do not edit generated files. The folder is unencrypted.
 2. Watch the current step on **Storage**. Percentages and remaining counts apply to that step. Elapsed time covers the whole folder check. Originals are verified before messages are published. A large first transfer can take time.
 3. **Folder up to date** means Vault finished the local exchange. **Last successful folder sync** excludes failed and incomplete attempts. Later checks with no new messages keep the previous transfer summary.
 4. Check **Google Drive for desktop → Sync activity** in the Windows taskbar to verify that uploads have finished. Vault cannot see Google’s upload queue. On a second PC, let Drive finish downloading, then check a few chats and attachments.
 
+## Reading the shared folder
+
+Each PC writes its own `status/PC-<id>.json` last, even when no chats changed. Use the relative `archive_path` in the status record. **Storage → Advanced** controls the friendly PC name and the time zone for the daily files. The default name comes from Windows. The name, timestamps and totals are readable by anyone with folder access.
+
+| Field | Meaning |
+| --- | --- |
+| `last_phone_import_at` | Most recent successful USB backup import on this PC, including imports of saved Vault USB transfers. A new import may contain older messages. A null value means no successful USB import is recorded here. |
+| `last_sync_at`, `last_successful_sync_at` | Latest completed folder pass and latest pass without pending work, in UTC. The provider can still be uploading. |
+| `newest_message_at`, `total_chats`, `total_messages`, `sync_scope` | Only the selected outgoing archive. Other PCs may have different selections. |
+| `pending_bundles`, `deferred_messages`, `sync_state` | Incoming bundles awaiting files, outgoing messages awaiting originals and local completion state. |
+| `recent` | Daily CSV paths relative to the archive, SHA-256 hashes and row counts. Use these directly for recent questions. |
+| `index_sha256` | SHA-256 of the exact bytes of `index.json`. Its `updated_at` reflects content changes. |
+
+In `index.json`, `months` describes all-chat CSVs and each chat's `monthly_checksums` describes its own CSVs. Check `sha256` on the downloaded bytes and `row_count` on parsed records after the header. Treat missing files, mismatches and partial syncs as incomplete. Check again after the provider catches up. Hashes detect inconsistent delivery. Anyone with write access could change the files and hashes together.
+
+The daily window advances at the next folder check after local midnight. The first 2.0.3 update regenerates readable files with new columns and can take longer. Existing month and chat filenames stay the same. The original UTC fields and raw message text are preserved. `system_event` describes recognized timer and group events. A member identifier without a reliable action code does not prove someone left. ZIP backups retain the portable v1 schema.
+
+## Older CSV import
+
+Open **Backup → Preview older CSV** and choose a UTF-8 or UTF-16 CSV with columns `datetime`, `chat`, `sender`, `message` and `in reply to` in that order. The date is New York local time, even if your readable archive uses another time zone. Use ISO dates such as `2025-01-02 13:15` or US month/day/year. `Me` indicates outgoing messages. Existing messages are matched by normalized chat title, minute, direction and text, ignoring case and extra whitespace. With no message IDs, identical messages in a minute can be indistinguishable.
+
+The preview counts matches, repeated rows, skipped rows and new messages. A chat name that matches several conversations or an uncertain daylight-saving time is skipped unless an existing message resolves the time. Unrecognized chat titles create separate conversations. Confirm to add the new rows tagged `legacy_csv` and use the saved sharing settings. Existing messages and attachments are preserved. A changed file or selection requires another preview.
+
 ## Automatic sync
 
 Quit the older beta from its tray menu, extract this ZIP to a new directory and open WhatsAppVault.exe on each PC. Existing beta profiles reuse their saved folder and outgoing selection. If you need to change those before the next automatic pass, do that in the earlier beta first.
+
+To back up on connection, select the phone and enable **Automatic Quick Backup on USB connection** once. Remembering a password alone leaves this off. Keep Vault running in the tray and unlock the iPhone if requested. This imports messages and updates the paired readable files. For new photos, voice messages and other originals use **Media Backup**. Windows can show one reminder per day after the last successful USB import becomes more than 24 hours old. Expired messages may already be gone by then.
 
 A paired Vault receives and sends changes on launch, on connection, after imports and every five minutes while running, including when hidden in the tray. Quitting stops checks. Keep your desktop cloud client running. **Folder checked** records a local pass. Your provider may still be transferring files. Use **Sync now** for an immediate pass. Delayed files and unavailable folders are retried. Check Storage for conflicts. Save or reload privacy edits to resume periodic checks. Imports use saved settings.
 

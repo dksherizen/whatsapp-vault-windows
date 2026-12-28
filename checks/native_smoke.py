@@ -1,5 +1,7 @@
 """Exercise the compiled WPF views with an isolated synthetic vault on Windows."""
 from pathlib import Path
+import json
+import time
 import subprocess
 import tempfile
 import threading
@@ -37,6 +39,7 @@ def main():
             message="Saved on this PC", ready_path=str(saved), udid="SAMPLE",
             logs=[f"Synthetic event {i}" for i in range(201)],
         )
+        app.db.record_sync_run(source="ios_usb", finished_at=time.time()-90000)
         automatic = app.auto_sync
 
         def deliver_after_launch():
@@ -78,6 +81,11 @@ def main():
             start.assert_not_called()
             save.assert_called_once_with(dict(udid="SAMPLE", enabled=False, password="test-only", include_media=False))
             assert not app.usb_auto.enabled
+            assert app.db.get_setting("last_backup_reminder")
+            assert app.db.get_setting("archive_time_zone") == "America/Chicago"
+            status = json.loads(next((folder / "status").glob("PC-*.json")).read_bytes())
+            assert status["pc_name"] == "Sample PC" and status["time_zone"] == "America/Chicago"
+            assert len(status["recent"]) == 14 and status["total_messages"] == 322
             assert next((folder / "Chats").glob("*/INDEX.md")).is_file()
             assert any("Resumed encrypted transfer" in page.read_text(encoding="utf-8")
                        for page in (folder / "Chats").rglob("*.md"))

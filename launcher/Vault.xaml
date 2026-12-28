@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.2"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.3"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0</TextBlock>
   </DockPanel>
@@ -97,9 +97,10 @@
      </WrapPanel>
      <TextBlock TextWrapping="Wrap" Foreground="#56746F">This session only. Save before starting another backup. Check for private details before sharing.</TextBlock>
      <TextBox Name="Logs" IsUndoEnabled="False" IsReadOnly="True" Height="152" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" Margin="0,12"/>
-     <Expander Header="Automatic Quick Backup on USB connection" Margin="0,12">
+     <TextBlock Name="LastPhone" TextWrapping="Wrap" Margin="0,8,0,0"/>
+     <Expander Header="Automatic Quick Backup on USB connection" Name="AutoOptions" Margin="0,12">
       <StackPanel Margin="10">
-       <TextBlock TextWrapping="Wrap">Vault keeps imported messages even after they disappear from the phone. Connect before they expire. Closing the window leaves Vault running in the tray.</TextBlock>
+       <TextBlock TextWrapping="Wrap">Enable once to import messages and update your paired folder whenever you connect this iPhone. Leave Vault running in the tray. Use Media Backup for new attachments. Vault reminds you after 24 hours without a phone import.</TextBlock>
        <TextBlock Name="AutoLabel" TextWrapping="Wrap" Margin="0,10"/>
        <WrapPanel><Button Name="Remember" Content="Save password and enable"/><Button Name="Pause" Content="Pause"/><Button Name="Forget" Content="Forget password"/></WrapPanel>
       </StackPanel>
@@ -110,6 +111,10 @@
      <TextBlock Name="SourceInfo" Margin="0,6" TextWrapping="Wrap"/>
      <ComboBox Name="Sources" Padding="7"/>
      <WrapPanel><Button Name="Import" IsEnabled="False" Content="Import all without USB"/><Button Name="Preview" IsEnabled="False" Content="Preview chats and attachments"/><Button Name="Pick" Content="Sync &amp; Pick Chats"/></WrapPanel>
+     <WrapPanel Margin="0,10,0,0">
+      <Button Name="LegacyCsv" Content="Preview older CSV…"/>
+      <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="560" Name="CsvInfo" Text="Review a New York time export before adding messages. Existing messages stay unchanged."/>
+     </WrapPanel>
      <StackPanel Name="Picker" Visibility="Collapsed">
       <TextBlock TextWrapping="Wrap">Choose chats for this import. Selected attachments are checked against the files already in Vault.</TextBlock>
       <WrapPanel><Button Name="SelectAll" Content="Select all"/><Button Name="Clear" Content="Clear"/></WrapPanel>
@@ -175,6 +180,16 @@
        <TextBlock TextWrapping="Wrap" Foreground="#56746F">Keep vault.db and the media folder here. Sync sends separate copies.</TextBlock>
       </StackPanel>
      </Border>
+       <TextBlock Text="AI-readable chats" FontWeight="SemiBold" FontSize="16"/>
+       <TextBlock TextWrapping="Wrap" Margin="0,4,0,8">The PC name appears in the shared status file. The time zone sets the dates for the last 14 daily CSVs. Monthly pages stay in UTC.</TextBlock>
+       <WrapPanel>
+        <StackPanel Margin="0,0,12,0"><TextBlock Text="PC name"/><TextBox Name="ReaderName" Width="210" MaxLength="80" Padding="7"/></StackPanel>
+        <StackPanel Margin="0,0,12,0"><TextBlock Text="Time zone (IANA)"/><ComboBox Name="ReaderZone" Width="245" IsEditable="True" Padding="7">
+         <ComboBoxItem Content="America/New_York"/><ComboBoxItem Content="America/Chicago"/><ComboBoxItem Content="America/Denver"/><ComboBoxItem Content="America/Los_Angeles"/><ComboBoxItem Content="Europe/London"/><ComboBoxItem Content="UTC"/>
+        </ComboBox></StackPanel>
+        <Button Name="SaveReader" VerticalAlignment="Bottom" Content="Save archive settings"/>
+       </WrapPanel>
+       <TextBlock Name="ReaderNotice" TextWrapping="Wrap" Margin="0,4,0,8"/>
        <Button Name="Unshare" Visibility="Collapsed" Content="Stop folder sync" HorizontalAlignment="Left"/>
       </StackPanel>
      </Expander>

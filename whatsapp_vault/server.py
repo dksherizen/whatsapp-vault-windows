@@ -24,7 +24,7 @@ from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
-from . import compact_archive
+from . import compact_archive, legacy_csv, reader
 from .apple_backups import discover_apple_backups
 from .ai_archive import build_ai_archive, create_ai_folder, get_ai_archive_status
 from .ai_skills import build_skill_download, list_ai_skills
@@ -1023,6 +1023,43 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                         self._check_expected_filter(body, required=True, allow_empty=True)
                     result = app.select_media(body, confirm=confirm)
                 self._send_json(result)
+                return
+
+            if path == "/api/import/legacy-csv":
+                body = self._read_json_body()
+                dry_run = body.get("dry_run", True)
+                if type(dry_run) is not bool:
+                    raise ValueError("Choose preview or import.")
+                with app.sync_lock, app.usb_manager.previous_import_session():
+                    plan = None
+                    if not dry_run:
+                        plan = body.get("plan")
+                        if body.get("confirm") is not True or not isinstance(plan, str) or not plan:
+                            raise ValueError("Preview the CSV and confirm the import first.")
+                        self._check_expected_filter(body, required=True, allow_empty=True)
+                    report = legacy_csv.review(app.db, body.get("path"), confirmed_plan=plan)
+                    hooks = app._post_import_hooks() if not dry_run and report["new"] else {}
+                    self._send_json(dict(report, dry_run=dry_run, sync_filter=app.db.get_sync_filter(),
+                                         sync_folder=app.db.get_setting("sync_folder"), hooks=hooks))
+                return
+
+            if path == "/api/reader/preferences":
+                body = self._read_json_body()
+                with app.sync_lock:
+                    app.usb_manager._check_idle()
+                    result = reader.save_preferences(app.db, body.get("pc_name"), body.get("time_zone"))
+                self._send_json(result)
+                return
+
+            if path == "/api/usb/backup-reminder":
+                self._read_json_body()
+                with app.sync_lock:
+                    state = app.usb_manager.get_state()
+                    due = state["status"] not in ("running", "importing") and reader.reminder_due(app.db)
+                    if due:
+                        app.db.set_setting("last_backup_reminder", str(time.time()))
+                self._send_json({"due": due, "last_import": reader.phone_import(app.db),
+                                 "waiting": state["phase"] == "awaiting_password"})
                 return
 
             if path == "/api/import/local-path":

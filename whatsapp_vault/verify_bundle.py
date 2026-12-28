@@ -21,7 +21,7 @@ from threading import Lock
 from . import ai_markdown as md
 from .ai_archive import (
     CHATS_INDEX_COLUMNS,
-    MESSAGE_CSV_COLUMNS,
+    BUNDLE_CSV_COLUMNS,
     MONTHS_INDEX_COLUMNS,
     archive_chat_slugs,
     message_csv_row,
@@ -35,7 +35,7 @@ _CORE = {"manifest.json", "archive.json", "archive.csv", "index.html"}
 _AI = {"ai-archive/" + name for name in ("index.json", "INDEX.md", "chats_index.csv", "months_index.csv")}
 _CHUNK = 256 * 1024
 _CSV_LIMIT_LOCK = Lock()
-_AI_TEXT = MESSAGE_CSV_COLUMNS.index("media_ai_text")
+_AI_TEXT = BUNDLE_CSV_COLUMNS.index("media_ai_text")
 _MARKDOWN_MEDIA_ROOT = "../../../media"
 
 
@@ -350,7 +350,7 @@ def _check_chat_index(bundle, entries, chats, slugs, months, files, markdown):
 def _check_ai(bundle, names, archive, db, enriched):
     _require(_AI <= names, "Missing AI archive indexes.")
     doc = _document(bundle, "ai-archive/index.json")
-    columns = MESSAGE_CSV_COLUMNS if enriched else [c for c in MESSAGE_CSV_COLUMNS if c != "media_ai_text"]
+    columns = BUNDLE_CSV_COLUMNS if enriched else [c for c in BUNDLE_CSV_COLUMNS if c != "media_ai_text"]
     _require(doc["schema_version"] == 1 and doc["generated_by"] == "WhatsApp Vault"
              and doc.get("sync_scope", "all") == "all" and doc["columns"] == columns,
              "Invalid AI archive schema or scope.")

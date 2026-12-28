@@ -106,6 +106,11 @@ namespace WhatsAppVaultLauncher
                     tray.Icon = LoadTrayIcon();
                     tray.Text = "WhatsApp Vault 2.0";
                     tray.Visible = true;
+                    _desktop.BackupReminder = text => tray.ShowBalloonTip(10000, "WhatsApp Vault", text, ToolTipIcon.Info);
+                    tray.BalloonTipClicked += (s, e) => {
+                        OpenAppWindow(_launchUrl);
+                        _desktop.ShowBackup();
+                    };
 
                     var menu = new ContextMenuStrip();
                     menu.Items.Add("Open WhatsApp Vault", null, (s, e) => OpenAppWindow(_launchUrl));

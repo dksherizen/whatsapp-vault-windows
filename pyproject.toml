@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Local WhatsApp backup app for Windows with filtered iPhone USB backups, selected chat sharing, multi-PC sync and offline Markdown and CSV archives."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["tzdata>=2024.1"]
 
 [project.optional-dependencies]
 usb = ["pymobiledevice3>=4.0.0", "iphone-backup-decrypt>=0.12.0", "pywin32>=306; sys_platform == 'win32'"]

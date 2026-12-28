@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
+from . import reader
 from .db import VaultDB, normalize_jid
 from .media import SHA256_RE, StoredMedia, guess_mime, open_media_stream, valid_media_path
 
@@ -287,7 +288,7 @@ def _check_location(db: VaultDB, root: Path) -> Path:
         root.is_relative_to(path) or path.is_relative_to(root) for path in protected
     ):
         raise ValueError("Choose a dedicated sync folder separate from the vault and its private data.")
-    for name in ("bundles", "media", "ai-archive", "Chats"):
+    for name in ("bundles", "media", "ai-archive", "Chats", "status"):
         child = root / name
         if child.resolve() != child:
             raise ValueError(f"The shared {name} directory must not redirect to another location.")
@@ -384,6 +385,8 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
         enrichments = [e for e in enrichments if e["sha256"] not in missing]
 
     if not payload["messages"] and not enrichments:
+        if deferred and db.get_setting("readable_id"):
+            db.set_setting("readable_pending", "1")
         return {
             "bundle_id": None,
             "messages_pushed": 0,
@@ -477,6 +480,9 @@ def _read_bundle(path: Path, bundle_id: str) -> dict[str, Any]:
         )
         if not (msg.get("chat_jid") or "").strip():
             raise ValueError("Missing message chat ID")
+        code = msg.get("ios_group_event")
+        if code is not None and (type(code) is not int or not -(2**63) <= code < 2**63):
+            raise ValueError("Invalid iOS group event code")
         if msg.get("media_sha256") and msg["media_sha256"] not in shas:
             raise ValueError("Missing attachment metadata")
         if msg.get("reactions"):
@@ -607,6 +613,7 @@ def pull_from_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progres
                     timestamp=float(msg.get("timestamp") or 0.0),
                     body=msg.get("body") or "",
                     message_type=msg.get("message_type") or "text",
+                    ios_group_event=msg.get("ios_group_event"),
                     reply_to_external_id=msg.get("reply_to_external_id"),
                     reply_preview=msg.get("reply_preview") or "",
                     media_sha256=msha,
@@ -731,7 +738,7 @@ def readable_archive_path(db: VaultDB, root: Path) -> Path:
 
 
 def readable_indexes_present(pages: Path) -> bool:
-    for name in ("INDEX.md", "chats_index.csv", "months_index.csv"):
+    for name in ("index.json", "INDEX.md", "chats_index.csv", "months_index.csv"):
         path = pages / name
         if path.resolve() != path:
             raise ValueError("A readable chat index redirects outside its folder.")
@@ -757,8 +764,7 @@ def sync_with_shared_folder(
             raise ValueError("Review your privacy settings before syncing.")
         # Prior previews can have no unsent messages and no readable files.
         # Assign an archive once without resetting bundle delivery receipts.
-        if not db.get_setting("readable_id"):
-            db.set_settings({"readable_id": uuid.uuid4().hex, "readable_pending": "1"})
+        reader.bind_writer(db)
     pulled = pull_from_shared_folder(db, sync_root, progress=progress)
     pushed = push_to_shared_folder(db, sync_root, progress=progress)
     if progress:
@@ -778,7 +784,12 @@ def sync_with_shared_folder(
         # Delayed attachments should not prevent reading already available text.
         from .ai_archive import build_ai_archive
         pages = readable_archive_path(db, sync_root)
-        if db.get_setting("readable_pending") == "1" or not readable_indexes_present(pages):
+        time_zone = reader.preferences(db)["time_zone"]
+        today = datetime.fromtimestamp(time.time(), reader.zone(time_zone)).date()
+        info = None
+        if db.get_setting("readable_pending") != "1" and readable_indexes_present(pages):
+            info = reader.summary(db, pages, today, time_zone)
+        if not info:
             db.set_setting("readable_pending", "1")
             validate_sync_folder(db, sync_root)
 
@@ -788,12 +799,13 @@ def sync_with_shared_folder(
 
             writing("Saving AI-readable chats")
             archive = build_ai_archive(db, pages, allowed_chat_ids=db.get_effective_sync_chat_ids(),
-                                       progress=writing)
+                                       progress=writing, recent_day=today)
             validate_sync_folder(db, sync_root)
             if not readable_indexes_present(pages):
                 raise OSError("Readable chat indexes are incomplete. Vault will retry.")
             ai_written = archive.files_written
-            db.set_setting("readable_pending", "0")
+            info = archive.reader_info
+            db.set_settings({"readable_pending": "0", "archive_receipts.reader": json.dumps(info)})
 
     now = time.time()
 
@@ -830,6 +842,9 @@ def sync_with_shared_folder(
         detail += " Shared AI archive refresh deferred until all incoming bundles are readable."
     if report.ai_cleanup_pending:
         detail += " Shared archive cleanup pending. Previously included chats may still be readable. Retry sync."
+    if paired:
+        validate_sync_folder(db, sync_root)
+        reader.publish(db, sync_root, pages, info, report, partial)
     db.record_sync_run(
         source="cloud_sync",
         status="partial" if partial else "completed",
@@ -899,6 +914,7 @@ def get_cloud_sync_status(db: VaultDB) -> dict[str, Any]:
         "last_success_ts": float(db.get_setting("folder_last_success") or 0) or None,
         "last_report": json.loads(db.get_setting("folder_last_report") or "null"),
         "last_transfer": json.loads(db.get_setting("folder_last_transfer") or "null"),
+        "reader": reader.preferences(db),
         "local_folder": str(db.db_path.parent),
         "local_messages": stats["messages_count"],
         "local_chats": stats["chats_count"],

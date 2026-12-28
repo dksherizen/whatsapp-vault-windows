@@ -20,6 +20,7 @@ from typing import Any, Iterable, Iterator, Optional
 from .attachment_names import basename, confirmed_name
 from .media import MediaStore, StoredMedia, base_media_type, valid_media_path
 from .search import search_rows, search_terms
+from .system_events import event_label
 
 SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS messages (
     source TEXT NOT NULL DEFAULT 'local',
     sync_pushed_at REAL,
     created_at REAL NOT NULL,
+    ios_group_event INTEGER,
     UNIQUE(chat_id, external_id),
     UNIQUE(chat_id, fingerprint)
 );
@@ -405,6 +407,11 @@ def _archive_tracking_sql() -> str:
         WHEN old.original_name IS NOT new.original_name BEGIN
             {touch("chat_id", "timestamp", "FROM messages WHERE media_sha256=new.sha256")}
         END;
+        CREATE TRIGGER IF NOT EXISTS archive_event_code AFTER UPDATE OF ios_group_event,source ON messages
+        WHEN old.ios_group_event IS NOT new.ios_group_event OR
+             (old.source IS NOT new.source AND new.media_sha256 IS NULL) BEGIN
+            {touch("new.chat_id", "new.timestamp")}
+        END;
         CREATE TRIGGER IF NOT EXISTS archive_message_source AFTER UPDATE OF source ON messages
         WHEN old.source IS NOT new.source AND new.media_sha256 IS NOT NULL BEGIN
             {touch("new.chat_id", "new.timestamp")}
@@ -423,6 +430,7 @@ class VaultDB:
         self._lock = threading.RLock()
         self._display_names: dict[str, str] | None = None
         self._bulk_depth = 0
+        self._atomic_import = False
         self._bulk_ops = 0
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -446,6 +454,8 @@ class VaultDB:
     def _init_schema(self) -> None:
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
+            if "ios_group_event" not in {r[1] for r in self._conn.execute("PRAGMA table_info(messages)")}:
+                self._conn.execute("ALTER TABLE messages ADD COLUMN ios_group_event INTEGER")
             self._conn.executescript(_archive_tracking_sql())
             # Replace the original unconditional update trigger in one transaction.
             # The indexed data is unchanged, so no rebuild or version flag is needed.
@@ -495,6 +505,8 @@ class VaultDB:
             self._conn.commit()
 
     def _maybe_commit(self, *, force: bool = False) -> None:
+        if self._atomic_import:
+            return
         if self._bulk_depth > 0 and not force:
             self._bulk_ops += 1
             if self._bulk_ops >= 1000:
@@ -503,6 +515,18 @@ class VaultDB:
             return
         self._conn.commit()
         self._bulk_ops = 0
+
+    @contextmanager
+    def atomic_import(self):
+        """A reviewed CSV must roll back in full, including batches larger than 1,000."""
+        with self._savepoint():
+            if self._bulk_depth or self._atomic_import:
+                raise RuntimeError("Wait for the active import to finish.")
+            self._atomic_import = True
+            try:
+                yield
+            finally:
+                self._atomic_import = False
 
     @contextmanager
     def bulk_write(self):
@@ -785,6 +809,8 @@ class VaultDB:
         refresh_chat_stats: bool = True,
         _prepared_chat_id: int | None = None,
         _incoming_bundle: str | None = None,
+        ios_group_event: int | None = None,
+        insert_only: bool = False,
     ) -> InsertResult:
         """Insert a message if not already present (by external_id or fingerprint)."""
         # A ChatStorage import has already upserted each normalized session,
@@ -800,11 +826,13 @@ class VaultDB:
             # Check external_id collision first
             if ext_id:
                 hit = self._conn.execute(
-                    "SELECT id, body, timestamp, from_me, media_caption, media_sha256, reply_preview, reactions_json, sender_name FROM messages "
+                    "SELECT id, body, timestamp, from_me, media_caption, media_sha256, reply_preview, reactions_json, sender_name, ios_group_event FROM messages "
                     "WHERE chat_id = ? AND external_id = ?",
                     (chat_id, ext_id),
                 ).fetchone()
                 if hit:
+                    if insert_only:
+                        return InsertResult(inserted=False, message_id=int(hit["id"]))
                     if _incoming_bundle and (
                         hit["body"] != body or hit["timestamp"] != timestamp or bool(hit["from_me"]) != from_me
                         or (media_sha256 and hit["media_sha256"] and hit["media_sha256"] != media_sha256)
@@ -820,6 +848,9 @@ class VaultDB:
                     # Enrich missing media/reply or repair garbled iOS26 base64 sender names if newer import resolves them
                     updates: list[str] = []
                     params: list[Any] = []
+                    if ios_group_event is not None and hit["ios_group_event"] is None:
+                        updates.append("ios_group_event = ?")
+                        params.append(ios_group_event)
                     if not hit["media_sha256"] and media_sha256:
                         updates.append("media_sha256 = ?")
                         params.append(media_sha256)
@@ -863,7 +894,7 @@ class VaultDB:
                 media_caption=media_caption,
             )
             lookup = (
-                "SELECT id, external_id, media_sha256, sender_name, sender_jid "
+                "SELECT id, external_id, media_sha256, sender_name, sender_jid, ios_group_event "
                 "FROM messages WHERE chat_id = ? AND fingerprint = ?"
             )
             hit_fp = self._conn.execute(lookup, (chat_id, fp)).fetchone()
@@ -886,8 +917,13 @@ class VaultDB:
                 fp = hashlib.sha256(f"{fp}|stanza|{ext_id}".encode()).hexdigest()
                 hit_fp = None
             if hit_fp:
+                if insert_only:
+                    return InsertResult(inserted=False, message_id=int(hit_fp["id"]))
                 updates = []
                 params = []
+                if ios_group_event is not None and hit_fp["ios_group_event"] is None:
+                    updates.append("ios_group_event = ?")
+                    params.append(ios_group_event)
                 if not hit_fp["external_id"] and ext_id:
                     updates.append("external_id = ?")
                     params.append(ext_id)
@@ -921,8 +957,8 @@ class VaultDB:
                     chat_id, external_id, fingerprint, sender_jid, sender_name,
                     from_me, timestamp, body, message_type, reply_to_external_id,
                     reply_preview, media_sha256, media_caption, reactions_json,
-                    source, sync_pushed_at, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source, sync_pushed_at, created_at, ios_group_event
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     chat_id,
@@ -942,6 +978,7 @@ class VaultDB:
                     source or "local",
                     sync_pushed_at,
                     time.time(),
+                    ios_group_event,
                 ),
             )
             msg_id = int(cur.lastrowid)
@@ -1038,6 +1075,9 @@ class VaultDB:
 
     def display_senders(self, messages: list[dict[str, Any]]) -> None:
         """Repair local UI labels only. Never leak other chats into scoped exports."""
+        for message in messages:
+            if message.get("message_type") == "system":
+                message["system_event"] = event_label(message)
         affected = [m for m in messages if not m.get("from_me") and
                     ((str(m.get("sender_name") or "").startswith(("+", "C", "I", "E")) and
                       is_garbled_base64_name(m.get("sender_name"))) or
@@ -1217,7 +1257,7 @@ class VaultDB:
             jids = {c["id"]: c["jid"] for c in chats}
             message_sql = """
                 SELECT m.id, m.chat_id, m.timestamp, m.external_id, m.sender_name, m.source,
-                       m.from_me, m.body, m.media_caption, m.message_type,
+                       m.from_me, m.body, m.media_caption, m.message_type, m.ios_group_event,
                        m.reply_preview, m.reactions_json, m.media_sha256,
                        parent.sender_name AS reply_sender, parent.from_me AS reply_from_me,
                        md.rel_path AS media_rel_path, md.mime_type AS media_mime_type, md.size_bytes AS media_size_bytes,
@@ -1592,11 +1632,11 @@ class VaultDB:
                     """UPDATE messages SET sync_pushed_at = ?
                        WHERE id = ? AND sync_pushed_at IS NULL
                          AND external_id IS ? AND media_sha256 IS ? AND sender_name = ?
-                         AND reply_preview IS ? AND reactions_json = ?""",
+                         AND reply_preview IS ? AND reactions_json = ? AND ios_group_event IS ?""",
                     (
                         (now, mid, msg["external_id"], msg["media_sha256"], msg["sender_name"],
                          msg["reply_preview"], json.dumps(msg["reactions"], ensure_ascii=False)
-                         if msg["reactions"] else "[]")
+                         if msg["reactions"] else "[]", msg.get("ios_group_event"))
                         for mid, msg in zip(pushed_message_ids or [], pushed_messages, strict=True)
                     ),
                 )
@@ -1916,6 +1956,7 @@ class VaultDB:
                     "media_caption": r["media_caption"],
                     "reactions": reactions,
                     "source": r["source"],
+                    **({"ios_group_event": r["ios_group_event"]} if r["ios_group_event"] is not None else {}),
                 })
 
             media_out: list[dict[str, Any]] = []

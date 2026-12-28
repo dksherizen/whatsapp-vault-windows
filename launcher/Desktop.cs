@@ -197,6 +197,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(polling)return;
             polling=true;
             if((tabs.SelectedIndex==1 && Window.IsVisible) || ticks%8==0) await Run(UsbStatus);
+            if(BackupReminder!=null && ticks%300==0 && !usbBusy)await Run(CheckReminder);
             ++ticks;
             if(tabs.SelectedIndex==2 && ticks%5==0 && Window.IsVisible) await Run(async()=>{
                 var state=await Api("enrich/status");
@@ -306,6 +307,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
     Entry Bubble(Row r) {
         bool mine=On(r,"from_me"), file=S(r,"media_sha256")!="";
         string text=S(r,"body"), caption=S(r,"media_caption");
+        if(S(r,"system_event")!="")text=S(r,"system_event")+"  ·  "+text;
         if(caption!="" && caption!=text) text=(text+"\n"+caption).Trim();
         string before=text!=""?text:S(r,"message_type"), match="", after="";
         if(searching && S(r,"snippet_html")!=""){
@@ -451,6 +453,16 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         using(var client=Client())await client.DownloadFileTaskAsync(new Uri(origin+"/api/export/"+fmt+"?chat_id="+chat),picker.FileName);
         Say("Status","Saved "+picker.FileName);
     }
+    internal Action<string> BackupReminder;
+    internal void ShowBackup(){tabs.SelectedIndex=1;}
+    async Task CheckReminder(){
+        var reminder=await Api("usb/backup-reminder",new {});
+        Say("LastPhone",Value(reminder,"last_import")==null?"":"Last successful phone import   ·   "+When(reminder,"last_import"));
+        if(On(reminder,"due") && BackupReminder!=null)
+            BackupReminder(On(reminder,"waiting")?
+                "A saved backup is waiting for your password. Finish importing before messages disappear.":
+                "Your last phone import was over 24 hours ago. Connect and unlock your iPhone to save disappearing messages.");
+    }
     string savedPhone, lastJob;
     string Device() {
         var item=Get<ComboBox>("Phones").SelectedItem as ComboBoxItem;
@@ -459,7 +471,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
     }
     string Password() {return Get<PasswordBox>("Password").Password;}
     string logSession="", readyPath="", readyPhone="", lastScan="", pendingStart="";
-    bool readyEncrypted, credentialsAvailable;
+    bool readyEncrypted, credentialsAvailable, automaticEnabled;
     bool SavedFor(string id){
         return !String.IsNullOrEmpty(id) && String.Equals(id,savedPhone,StringComparison.OrdinalIgnoreCase);
     }
@@ -472,7 +484,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         B("UnlockLater").Visibility=pendingStart!=""?Visibility.Visible:Visibility.Collapsed;
         Say("PasswordHint",readyEncrypted?"Enter your encrypted backup password and press Enter to finish importing.":
             pendingStart!=""?"Enter the iPhone backup password and press Enter to start "+(pendingStart=="Full"?"Media Backup.":"Quick Backup."):
-            saved?"Saved in Windows for this iPhone. Leave blank to use the saved password.":
+            saved?"Saved in Windows for this iPhone. Leave blank to use the saved password. "+
+                (automaticEnabled?"Automatic Quick Backup is on.":"To back up when you plug in, enable Automatic Quick Backup below."):
             "Vault imports automatically after transfer. Remembering a password does not enable automatic backups.");
     }
     void FocusPassword(){
@@ -540,10 +553,11 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
 
     void UpdateActions(){
         var item=Get<ComboBox>("Sources").SelectedItem as ComboBoxItem;
-        bool idle=!usbBusy && !importingSaved && !pendingClicks.Overlaps(new[]{"Quick","Full","Pick","ReadyImport","Import","Preview","UnlockLater"});
+        bool idle=!usbBusy && !importingSaved && !pendingClicks.Overlaps(new[]{"Quick","Full","Pick","ReadyImport","Import","Preview","UnlockLater","LegacyCsv"});
         B("Cancel").IsEnabled=canCancel && !pendingClicks.Contains("Cancel");
         B("Import").IsEnabled=idle && item!=null && !On((Row)item.Tag,"pick_chats");
         B("Preview").IsEnabled=idle && item!=null;
+        B("LegacyCsv").IsEnabled=idle;
         B("Quick").IsEnabled=B("Full").IsEnabled=B("Pick").IsEnabled=idle;
         B("ReadyImport").IsEnabled=idle && readyPath!="";
         B("UnlockLater").IsEnabled=idle;
@@ -695,6 +709,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             Box("Logs").ScrollToEnd();
             return Task.FromResult(0);
         });
+        Click("LegacyCsv",ImportOlderCsv);
         Click("Staged",FindSaved);
         Click("ReadyImport",async()=>{
             string path=readyPath;
@@ -726,6 +741,33 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(folder!=null) SelectFolder(folder);
             return Task.FromResult(0);
         });
+    }
+    async Task ImportOlderCsv(){
+        if(scope!=null)CheckScope();
+        var dialog=new OpenFileDialog {Filter="Older WhatsApp CSV|*.csv",CheckFileExists=true};
+        if(dialog.ShowDialog(Window)!=true)return;
+        string path=dialog.FileName;
+        Say("CsvInfo","Checking the CSV against your vault…");
+        try{
+            var report=await Api("import/legacy-csv",new {path=path,dry_run=true});
+            string summary=String.Format("{0:N0} rows · {1:N0} new messages · {2:N0} new chats · {3:N0} already saved · {4:N0} repeated rows · {5:N0} invalid · {6:N0} ambiguous chats · {7:N0} ambiguous times",
+                report["rows"],report["new"],report["new_chats"],report["matched"],report["duplicates"],report["invalid"],report["ambiguous_chats"],report["ambiguous_times"]);
+            Say("CsvInfo",summary+" · Nothing imported.");
+            if(Convert.ToInt32(report["new"])==0)return;
+            var filter=(Row)report["sync_filter"];
+            string sync=S(report,"sync_folder");
+            string sharing=sync==""?"Local vault only.":(S(filter,"mode")=="all"?"All chats":"Your selected chats and name matches")+" will sync to "+sync;
+            if(!Confirm("Add new messages from "+Path.GetFileName(path)+"?\n\n"+summary+
+                "\n\nNew York time. Ambiguous or invalid rows will be skipped. Existing messages stay unchanged.\n"+sharing))return;
+            if(scope!=null)CheckScope();
+            Say("CsvInfo","Adding messages and refreshing your archive…");
+            var result=await Api("import/legacy-csv",new {path=path,dry_run=false,confirm=true,plan=report["plan"],expected_filter=filter});
+            var hooks=(Row)result["hooks"];
+            Say("CsvInfo",CountText(result["new"],"new message")+" imported."+
+                (hooks.ContainsKey("cloud_sync_error")?" Check Storage. Folder sync needs attention.":"")+
+                (hooks.ContainsKey("ai_archive_error")?" Archive refresh needs attention.":""));
+            await Imported();
+        }catch(Exception error){Say("CsvInfo",error.Message);}
     }
     void SelectFolder(string folder){
         ++scanRequest;
@@ -853,6 +895,11 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         var auto=(Row)data["automation"];
         savedPhone=S(auto,"udid");
         credentialsAvailable=On(auto,"available");
+        automaticEnabled=On(auto,"enabled");
+        Get<Expander>("AutoOptions").Header="Automatic Quick Backup on USB connection   ·   "+(automaticEnabled?"On":"Off");
+        var selected=Get<ComboBox>("Phones").SelectedItem as ComboBoxItem;
+        B("Remember").Content=selected!=null && SavedFor((string)selected.Tag) && Password()==""?
+            "Enable on connection":"Save password and enable";
         Say("AutoLabel",(On(auto,"enabled")?"Automatic Quick Backup on":"Automatic Quick Backup off")+"   "+S(auto,"notice"));
         var state=S(data,"status");
         bool active=state=="running" || state=="importing";
@@ -890,6 +937,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         bool done=state=="completed" && report!=null;
         B("ViewImported").Visibility=done?Visibility.Visible:Visibility.Collapsed;
         string details=S(data,"message");
+        if(done && Value(data,"finished_at")!=null)
+            Say("LastPhone","Last successful phone import   ·   "+When(data,"finished_at"));
         if(done){
             details=String.Format("{0:N0} new messages   ·   {1:N0} already in Vault   ·   {2:N0} new media files   ·   {3:N0} reused",
                 report["messages_added"],report["messages_skipped"],report["media_added"],report["media_deduped"]);
@@ -953,6 +1002,11 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             try{ CheckScope(); }catch{return;}
         }
         ShowCoverage(reply);
+        if(!background){
+            var reader=(Row)((Row)reply["cloud_sync"])["reader"];
+            Box("ReaderName").Text=S(reader,"pc_name");
+            Get<ComboBox>("ReaderZone").Text=S(reader,"time_zone");
+        }
         scope=(Row)reply["sync_filter"];
         StorageOverview(reply);
         Flag("Index").IsChecked=On((Row)reply["ai_archive"],"enabled");
@@ -1041,7 +1095,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         B("Share").Content=connected?"Change location":"Choose folder";
         B("OpenReadable").Visibility=B("Unshare").Visibility=B("SyncNow").Visibility=B("OpenShared").Visibility=connected?Visibility.Visible:Visibility.Collapsed;
         FolderControls();
-        Say("ReadableHint",connected?"Start with chats_index.csv, then open only the chat and month you need.":"");
+        Say("ReadableHint",connected?"Open recent for the last 14 days or chats_index.csv for older messages.":"");
         Say("ProviderInfo",connected?
             "One sync updates chats, media and readable files every five minutes, including in the tray. Anyone with folder access can read them. Check your sync app for upload completion.":
             "Choose an empty private folder or select an existing Vault folder from another PC. Use a shared location to sync across computers.");
@@ -1218,6 +1272,15 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(!On(result,"opened"))Say("FolderWarning","Open this path in File Explorer  "+S(result,"path"));
     }
     void BindArchive(){
+        Click("SaveReader",async()=>{
+            try {
+                CheckScope();
+                Say("ReaderNotice","Saving…");
+                await Api("reader/preferences",new {pc_name=Box("ReaderName").Text.Trim(),time_zone=Get<ComboBox>("ReaderZone").Text.Trim()});
+                Say("ReaderNotice","Saved. Folder sync will refresh the readable files.");
+                nextSync=DateTime.UtcNow;
+            }catch(Exception error){Say("ReaderNotice",error.Message);}
+        });
         Click("Reload",async()=>{await Archive();Say("FolderWarning","");});
         Click("Conflicts",ReviewConflicts);
         Click("Share",()=>Share(false));
