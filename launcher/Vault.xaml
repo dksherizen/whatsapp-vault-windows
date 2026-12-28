@@ -20,7 +20,8 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Preview 2   ·   Updates off"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Preview 3"/>
+   <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0 Beta</TextBlock>
   </DockPanel>
   <TextBlock Name="Status" DockPanel.Dock="Bottom" Margin="10,10,10,0" TextWrapping="Wrap" Foreground="#45635D"/>

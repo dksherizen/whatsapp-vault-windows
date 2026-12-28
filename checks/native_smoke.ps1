@@ -18,7 +18,7 @@ function Wait-View([scriptblock]$check) {
         if (& $check) {Write-Output "Passed $check";return}
         Start-Sleep -Milliseconds 250
     } while([DateTime]::UtcNow -lt $end)
-    Write-Output "Timed out"
+    Write-Output $win.FindName("AutoStatus").Text
     Write-Output ("Failed view check {0} status={1} rows={2} title={3}" -f $check,$win.FindName("Status").Text,$thread.Items.Count,$win.FindName("TitleLine").Text)
     throw "test failed"
 }
@@ -61,7 +61,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Preview 2')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Preview 3')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 $win.FindName('Tabs').SelectedIndex=2
 Wait-View {$win.FindName('Selection').Items.Count -eq 1}
@@ -69,6 +69,16 @@ $type.GetMethod("CheckScope",$flags).Invoke($app,@())
 Wait-View {$win.FindName('Coverage').Text.Contains('320 messages') -and $win.WindowState -eq 'Maximized'}
 $win.Close()
 if ($win.IsVisible) { throw 'Tray close failed' }
+Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Folder checked')}
+$next=$type.GetField('nextSync',$flags)
+Wait-View {[Math]::Round(($next.GetValue($app)-[DateTime]::UtcNow).TotalSeconds) -in 285..300}
+$win.FindName('AutoStatus').Text=''
+$next.SetValue($app,[DateTime]::UtcNow)
+Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Folder checked') -and !$win.IsVisible}
+Wait-View {$win.FindName('Selection').Items.Count -eq 2 -and $win.FindName('Coverage').Text.Contains('321 messages') -and !$win.IsVisible}
+$win.FindName('Patterns').Text='unsaved'
+$next.SetValue($app,[DateTime]::UtcNow)
+Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Auto sync paused') -and $win.FindName('Patterns').Text -eq 'unsaved'}
 [Console]::OutputEncoding=[System.Text.Encoding]::UTF8
 $win.Show()
 if (!$win.IsVisible) { throw 'Reopen failed' }

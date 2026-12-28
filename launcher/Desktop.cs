@@ -107,6 +107,7 @@ internal sealed class Desktop {
         Window.Closing+=(s,e)=>{e.Cancel=true;Window.Hide();};
         Window.Loaded+=async (s,e)=>{
             await Run(LoadChats);
+            await AutoSync();
         };
         Box("Filter").TextChanged+=(s,e)=>Filter();
         Get<ComboBox>("Kind").SelectionChanged+=(s,e)=>Filter();
@@ -159,6 +160,7 @@ internal sealed class Desktop {
         };
         timer.Interval=TimeSpan.FromSeconds(1);
         timer.Tick+=async(s,e)=>{
+            if(DateTime.UtcNow>=nextSync) await AutoSync();
             if(polling)return;
             polling=true;
             if((tabs.SelectedIndex==1 && Window.IsVisible) || ticks%8==0) await Run(UsbStatus);
@@ -175,8 +177,68 @@ internal sealed class Desktop {
         long n=Convert.ToInt64(value);
         return n.ToString("N0")+" "+unit+(n==1?"":"s");
     }
-    async Task LoadChats() {
+    DateTime nextSync=DateTime.MaxValue;
+    bool autoRunning, refreshIncoming;
+    int pairing;
+    void SyncLabel(string text,bool ok=false){
+        Say("AutoStatus",text);
+        Get<TextBlock>("AutoStatus").Foreground=ok?Brushes.SeaGreen:Brushes.SaddleBrown;
+    }
+    async Task AutoSync(){
+        if(autoRunning)return;
+        autoRunning=true;
+        int current=pairing;
+        nextSync=DateTime.MaxValue;
+        try{
+            if(syncing || !B("SyncNow").IsEnabled)return;
+            if(scope!=null){
+                try{ CheckScope(); }
+                catch{ SyncLabel("Auto sync paused · Review privacy"); return; }
+            }
+            SyncLabel("Checking sync folder…");
+            var response=await Api("sync/auto",new {});
+            if(current!=pairing)return;
+            string state=S(response,"state");
+            if(state=="local"){ SyncLabel(""); return; }
+            if(state=="busy"){ SyncLabel("Vault busy · Will retry"); return; }
+            if(state=="review"){ SyncLabel("Auto sync paused · Review privacy"); return; }
+            var report=(Row)response["report"];
+            bool conflicts=Convert.ToInt32(response["conflicts"])>0;
+            if(state=="checked" && !conflicts)SyncLabel("Folder checked "+DateTime.Now.ToString("t"),true);
+            else SyncLabel(state=="index"?"Index delayed · Will retry":state=="pending"?"Transfers pending · Will retry":"Review sync conflicts");
+            string summary=String.Format("Automatic sync every five minutes · {0} messages received · {1} sent · {2} bundles pending · {3} messages deferred",report["messages_pulled"],report["messages_pushed"],report["bundles_pending"],report["messages_deferred"]);
+            if(scope!=null)Say("SyncInfo",summary);
+            refreshIncoming |= Convert.ToInt32(report["bundles_pulled"])>0;
+            if(refreshIncoming && !searching && !loading){
+                var active=chat;
+                int serial=generation;
+                await LoadChats(true);
+                if(scope!=null && current==pairing){
+                    await Archive(true);
+                    if(current!=pairing)return;
+                    Say("SyncInfo",summary);
+                }
+                if(searching || loading || serial!=generation || active!=chat)return;
+                var view=Scroll(thread);
+                if(chat!=null && !newer && view!=null && view.ScrollableHeight-view.VerticalOffset<3)
+                    await Page("latest");
+                else if(chat!=null)Say("Status","Incoming updates received. Choose Latest to view new messages.");
+                refreshIncoming=false;
+            }
+        }catch(Exception ex){
+            if(current==pairing){
+                SyncLabel("Sync interrupted · Will retry");
+                Say("SyncInfo",ex.Message);
+            }
+        }finally{
+            autoRunning=false;
+            nextSync=current==pairing?DateTime.UtcNow.AddMinutes(5):DateTime.UtcNow;
+        }
+    }
+    Task LoadChats(){return LoadChats(false);}
+    async Task LoadChats(bool background) {
         var reply=await Api("chats?limit=all");
+        if(background && (searching || loading))return;
         people=Arr(reply,"chats").Cast<Row>().Select(r=>new Entry {
             Data=r,Title=S(r,"title"),Preview=S(r,"last_message_preview").Replace("\n"," "),
             CountLabel=String.Format("{0:N0}",r["message_count"])
@@ -599,8 +661,14 @@ internal sealed class Desktop {
         new Window { Owner=Window, Title="Saved differences", Width=700, Height=480, WindowStartupLocation=WindowStartupLocation.CenterOwner,
             Content=new TextBox { Text=content.ToString(), TextWrapping=TextWrapping.Wrap, IsReadOnly=true, VerticalScrollBarVisibility=ScrollBarVisibility.Auto, Padding=new Thickness(16) } }.ShowDialog();
     }
-    async Task Archive(){
+    Task Archive(){return Archive(false);}
+    async Task Archive(bool background){
+        var original=scope;
         var reply=await Api("sync/status");
+        if(background){
+            if(original!=scope)return;
+            try{ CheckScope(); }catch{return;}
+        }
         ShowCoverage(reply);
         scope=(Row)reply["sync_filter"];
         Get<TextBlock>("Shared").Text=S((Row)reply["cloud_sync"],"sync_folder");
@@ -609,7 +677,7 @@ internal sealed class Desktop {
         Say("Mode",on?(On(cloud,"reachable")?"Local + cloud sync":"Cloud folder offline"):"Local only");
         B("Share").Visibility=on?Visibility.Collapsed:Visibility.Visible;
         B("Unshare").Visibility=B("SyncNow").Visibility=on?Visibility.Visible:Visibility.Collapsed;
-        Say("SyncInfo",on?CountText(cloud["unpushed_messages"],"message")+" waiting to send   ·   "+CountText(cloud["pending_remote_bundles"],"incoming bundle")+". Sync runs after imports or with Sync now.":"This beta uses a separate vault on this PC. Your installed vault stays untouched.");
+        Say("SyncInfo",on?CountText(cloud["unpushed_messages"],"message")+" waiting to send   ·   "+CountText(cloud["pending_remote_bundles"],"incoming bundle")+". Auto sync runs at startup, after imports and every five minutes, including in the tray.":"This beta uses a separate vault on this PC. Your installed vault stays untouched.");
         Flag("Index").IsChecked=On((Row)reply["ai_archive"],"enabled");
 
         Say("Scope","Saved privacy selection   ·   "+CountText(Arr(scope,"effective_chat_ids").Length,"chat")+" included");
@@ -661,9 +729,12 @@ internal sealed class Desktop {
     async Task Share(bool disconnect){
         CheckScope();
         string folder=disconnect?"":Choose();
-        if(folder==null || !Confirm(disconnect?"Disconnect shared sync? Existing copies remain.":"Connect to "+folder+"?\n\nThis shares "+(S(scope,"mode")=="all"?"all current and future chats":Arr(scope,"effective_chat_ids").Length+" selected chats and future name matches")+" and available originals. All incoming chats may be received. Anyone with folder access can read the data."))return;
+        if(folder==null || !Confirm(disconnect?"Disconnect shared sync? Existing copies remain.":"Connect to "+folder+"?\n\nAutomatic two-way sync starts immediately and continues in the tray. This shares "+(S(scope,"mode")=="all"?"all current and future chats":Arr(scope,"effective_chat_ids").Length+" selected chats and future name matches")+" and available originals. All incoming chats may be received. Anyone with folder access can read the data."))return;
         await Api("sync/config",new {expected_filter=scope,sync_folder=folder,storage_v2=true});
+        ++pairing;
+        SyncLabel("");
         await Archive();
+        if(!disconnect)await AutoSync();
     }
     void BindArchive(){
         Click("Reload",Archive);

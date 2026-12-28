@@ -156,6 +156,37 @@ class VaultApp:
         with self.sync_lock:
             return self._refresh_after_import(usb=True)
 
+    def auto_sync(self) -> dict[str, Any]:
+        """One desktop timer pass. Never queue behind an import or pair a folder."""
+        if not self.sync_lock.acquire(blocking=False):
+            return {"state": "busy"}
+        try:
+            folder = self.db.get_setting("sync_folder", "").strip()
+            if not folder or not self.db.get_setting("sync_v2_id"):
+                return {"state": "local"}
+            try:
+                self.usb_manager._check_idle()
+            except RuntimeError:
+                return {"state": "busy"}
+            if self.db.get_sync_filter()["needs_review"]:
+                return {"state": "review"}
+            report = sync_with_shared_folder(self.db, Path(folder), refresh_ai_archive=False)
+            pending = report.bundles_pending or report.messages_deferred or report.ai_cleanup_pending
+            state = "pending" if pending else "checked"
+            if self.db.get_setting("ai_archive_enabled", "1") != "0" and (
+                report.bundles_pulled or self.db.get_setting("auto_index_retry") == "1"
+            ):
+                try:
+                    build_ai_archive(self.db, self.ai_archive_dir, full_rebuild=False, automatic=True)
+                    self.db.set_setting("auto_index_retry", "0")
+                except Exception:
+                    self.db.set_setting("auto_index_retry", "1")
+                    state = "index"
+            return {"state": state, "report": report.to_dict(),
+                    "conflicts": self.db.sync_conflict_count()}
+        finally:
+            self.sync_lock.release()
+
     def _refresh_after_import(self, *, usb: bool = False) -> dict[str, Any]:
         """Refresh the AI archive and push to the shared folder when configured."""
         out: dict[str, Any] = {}
@@ -994,6 +1025,11 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     hooks = app._post_import_hooks(report)
                     self._send_json({"report": report.to_dict(), "hooks": hooks, "sync_filter": app.db.get_sync_filter()})
                     return
+
+            if path == "/api/sync/auto":
+                self._read_json_body()
+                self._send_json(app.auto_sync())
+                return
 
             if path in ("/api/sync/config", "/api/sync/now", "/api/sync/filter",
                         "/api/sync/compact", "/api/ai-archive/rebuild"):

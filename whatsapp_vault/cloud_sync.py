@@ -133,7 +133,9 @@ def _copy_blob_once(src: Path, dst: Path, sha: str, *, outgoing: bool = False) -
     if dst.is_file() and _matches_sha(dst, sha):
         return False
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.parent / f".{dst.name}.{uuid.uuid4().hex}.tmp"
+    # Keep staging names shorter than the final hash. A long cloud path
+    # can fit the original but exceed Windows MAX_PATH with a second ID.
+    tmp = dst.parent / f".{uuid.uuid4().hex}.tmp"
     try:
         digest = hashlib.sha256()
         # A shared .tmp file can already be visible to other computers.
