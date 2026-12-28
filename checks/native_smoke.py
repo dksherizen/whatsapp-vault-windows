@@ -15,11 +15,13 @@ def main():
     ):
         from whatsapp_vault.cloud_sync import connect_beta, sync_with_shared_folder
         from whatsapp_vault.db import VaultDB
-        app = VaultApp(VaultConfig(Path(temp) / "local"))
-        folder = Path(temp) / "mirror"
+        # Windows runners can supply a short (8.3) alias for TEMP.
+        temp = Path(temp).resolve()
+        app = VaultApp(VaultConfig(temp / "local"))
+        folder = temp / "mirror"
         folder.mkdir()
         connect_beta(app.db, str(folder))
-        peer = VaultDB(Path(temp) / "peer" / "vault.db")
+        peer = VaultDB(temp / "peer" / "vault.db")
         connect_beta(peer, str(folder))
         # Simulate a completed, encrypted transfer awaiting user input.
         from whatsapp_vault.usb_sync import USBJobState
