@@ -254,3 +254,70 @@ def test_live_status_during_manual_sync_and_after_import(peers, monkeypatch):
         finally:
             srv.shutdown()
             thread.join(5)
+
+
+def test_existing_pair_automatically_creates_readable_chats_once(peers):
+    from whatsapp_vault.cloud_sync import push_to_shared_folder
+
+    app, _, folder = peers
+    connect_beta(app.db, str(folder))
+    seed(app.db, 0, 3, 1)
+    cid = app.db.get_sync_filter()["effective_chat_ids"][0]
+    app.db.insert_message(chat_jid="hidden", body="private example", timestamp=123)
+    app.db.set_sync_filter(mode="selected", allowed_chat_ids=[cid])
+    assert push_to_shared_folder(app.db, folder)["messages_pushed"] == 3
+    existing = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.rglob("*") if p.is_file()}
+    assert not (folder / "Chats").exists()
+    assert not app.db.get_setting("readable_id")
+    with pytest.raises(ValueError):
+        app.resolve_allowed_folder("readable_chats")
+
+    offline = folder.rename(folder.with_name("offline"))
+    with pytest.raises(ValueError):
+        app.auto_sync()
+    assert not app.db.get_setting("readable_id") and not folder.exists()
+    offline.rename(folder)
+    result = app.auto_sync()
+    assert result["state"] == "checked" and result["report"]["messages_pushed"] == 0
+    pages = app.resolve_allowed_folder("readable_chats")
+    assert pages.parent == folder / "Chats"
+    assert app.open_allowed_folder("readable_chats")["path"] == str(pages)
+    assert all((p.read_bytes(), p.stat().st_mtime_ns) == value for p, value in existing.items())
+    assert not (pages / "media").exists()
+    assert any(b"Test message 2" in p.read_bytes() for p in pages.rglob("*.md"))
+    assert all(b"private example" not in p.read_bytes() for p in pages.rglob("*") if p.is_file())
+    assert app.auto_sync()["report"]["ai_archive_files_written"] == 0
+    assert app.resolve_allowed_folder("readable_chats") == pages
+    seed(app.db, 3, 4, 0)
+    app._refresh_after_import()
+    assert any(b"Test message 3" in p.read_bytes() for p in pages.rglob("*.md"))
+    (pages / "chats_index.csv").unlink()
+    with pytest.raises(ValueError):
+        app.resolve_allowed_folder("readable_chats")
+    app.auto_sync()
+    assert (pages / "chats_index.csv").is_file()
+    app.db.set_sync_filter(mode="selected", allowed_chat_ids=[])
+    with pytest.raises(ValueError):
+        app.resolve_allowed_folder("readable_chats")
+    app.auto_sync()
+    assert all(b"Test message" not in p.read_bytes() for p in pages.rglob("*") if p.is_file())
+
+
+def test_readable_archive_keeps_available_text_when_media_is_delayed(peers):
+    a, b, folder = peers
+    for app in (a, b):
+        connect_beta(app.db, str(folder))
+    seed(a.db, 0, 2, 1)
+    a.auto_sync()
+    media = (folder / "media").rename(folder / "late")
+    assert b.auto_sync()["state"] == "pending"
+    pages = b.resolve_allowed_folder("readable_chats")
+    assert any(b"Test message 1" in p.read_bytes() for p in pages.rglob("*.md"))
+    assert pages != a.resolve_allowed_folder("readable_chats")
+    shutil.copytree(media, folder / "media", dirs_exist_ok=True)
+    assert b.auto_sync()["state"] == "checked"
+    assert any(b"Test message 0" in p.read_bytes() for p in pages.rglob("*.md"))
+    connect_beta(b.db, "")
+    with pytest.raises(ValueError):
+        b.resolve_allowed_folder("readable_chats")
+    assert pages.exists()

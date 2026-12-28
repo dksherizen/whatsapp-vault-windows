@@ -717,6 +717,29 @@ def refresh_shared_archive(
         return None
 
 
+def readable_archive_path(db: VaultDB, root: Path) -> Path:
+    """Resolve this PC's generated view inside a validated 2.0 folder."""
+    readable = db.get_setting("readable_id")
+    if not readable:
+        raise ValueError("Vault will prepare readable chats on the next sync.")
+    if not re.fullmatch("[a-f0-9]{32}", readable):
+        raise ValueError("Invalid readable archive location.")
+    pages = root / "Chats" / ("PC-" + readable[:12])
+    if pages.resolve() != pages:
+        raise ValueError("The Chats folder must not redirect elsewhere.")
+    return pages
+
+
+def readable_indexes_present(pages: Path) -> bool:
+    for name in ("INDEX.md", "chats_index.csv", "months_index.csv"):
+        path = pages / name
+        if path.resolve() != path:
+            raise ValueError("A readable chat index redirects outside its folder.")
+        if not path.is_file():
+            return False
+    return True
+
+
 def sync_with_shared_folder(
     db: VaultDB,
     sync_folder: Path,
@@ -728,8 +751,15 @@ def sync_with_shared_folder(
     started = time.time()
     sync_root = validate_sync_folder(db, sync_folder)
 
+    paired = bool(db.get_setting("sync_v2_id"))
+    if paired:
+        if db.get_sync_filter()["needs_review"]:
+            raise ValueError("Review your privacy settings before syncing.")
+        # Prior previews can have no unsent messages and no readable files.
+        # Assign an archive once without resetting bundle delivery receipts.
+        if not db.get_setting("readable_id"):
+            db.set_settings({"readable_id": uuid.uuid4().hex, "readable_pending": "1"})
     pulled = pull_from_shared_folder(db, sync_root, progress=progress)
-    readable = db.get_setting("readable_id") if db.get_setting("sync_v2_id") else ""
     pushed = push_to_shared_folder(db, sync_root, progress=progress)
     if progress:
         progress("Checking the sync result", 0, 0)
@@ -743,29 +773,27 @@ def sync_with_shared_folder(
         if ai_rep:
             ai_written = ai_rep.files_written
 
-    if readable:
-        # Each PC owns its own generated pages. Never prune a peer's selection.
+    if paired:
+        # This view is generated from local messages, never from a peer's pages.
+        # Delayed attachments should not prevent reading already available text.
         from .ai_archive import build_ai_archive
-        if not re.fullmatch("[a-f0-9]{32}", readable):
-            raise ValueError("Invalid readable archive location.")
-        pages = sync_root / "Chats" / ("PC-" + readable[:12])
-        if pages.resolve() != pages:
-            raise ValueError("The Chats folder must not redirect elsewhere.")
-        if (pushed["bundle_id"] or db.get_setting("readable_pending") == "1"
-                or not (pages / "INDEX.md").is_file()):
+        pages = readable_archive_path(db, sync_root)
+        if db.get_setting("readable_pending") == "1" or not readable_indexes_present(pages):
             db.set_setting("readable_pending", "1")
-            if not pulled["bundles_pending"] and not pushed["messages_deferred"]:
-                validate_sync_folder(db, sync_root)
+            validate_sync_folder(db, sync_root)
+
+            def writing(stage):
                 if progress:
-                    progress("Saving readable chats", 0, 0)
-                def writing(stage):
-                    if progress:
-                        progress(stage, 0, 0)
-                archive = build_ai_archive(db, pages, allowed_chat_ids=db.get_effective_sync_chat_ids(),
-                                           progress=writing)
-                validate_sync_folder(db, sync_root)
-                ai_written = archive.files_written
-                db.set_setting("readable_pending", "0")
+                    progress(stage, 0, 0)
+
+            writing("Saving AI-readable chats")
+            archive = build_ai_archive(db, pages, allowed_chat_ids=db.get_effective_sync_chat_ids(),
+                                       progress=writing)
+            validate_sync_folder(db, sync_root)
+            if not readable_indexes_present(pages):
+                raise OSError("Readable chat indexes are incomplete. Vault will retry.")
+            ai_written = archive.files_written
+            db.set_setting("readable_pending", "0")
 
     now = time.time()
 
@@ -861,7 +889,8 @@ def get_cloud_sync_status(db: VaultDB) -> dict[str, Any]:
         "conflicts": db.sync_conflict_count(),
         "configured": configured,
         "readable": bool(db.get_setting("readable_id")),
-        "readable_pending": bool(db.get_setting("readable_id")) and db.get_setting("readable_pending") == "1",
+        "readable_pending": bool(db.get_setting("sync_v2_id")) and (
+            not db.get_setting("readable_id") or db.get_setting("readable_pending") == "1"),
         "ai_cleanup_pending": configured and bool(db.pending_archive_cleanup(Path(folder_str))),
         "sync_folder": folder_str,
         "reachable": reachable,

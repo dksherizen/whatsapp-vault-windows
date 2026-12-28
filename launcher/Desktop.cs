@@ -965,11 +965,11 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Say("ScopeDetail",On(filter,"needs_review")?"Review your privacy settings before connecting.":
             S(filter,"mode")=="all"?"All current and future chats, including available attachments.":"Only selected chats and name matches, including available attachments.");
         B("Share").Content=connected?"Change location":"Choose folder";
-        B("Unshare").Visibility=B("SyncNow").Visibility=B("OpenShared").Visibility=connected?Visibility.Visible:Visibility.Collapsed;
+        B("OpenReadable").Visibility=B("Unshare").Visibility=B("SyncNow").Visibility=B("OpenShared").Visibility=connected?Visibility.Visible:Visibility.Collapsed;
         FolderControls();
+        Say("ReadableHint",connected?"Start with chats_index.csv, then open only the chat and month you need.":"");
         Say("ProviderInfo",connected?
-            "Vault checks this folder every five minutes, including in the tray. For cloud folders, check your sync app for upload completion."+
-            (On(cloud,"readable")?" Readable files are in Chats, grouped by PC.":" To add readable files, choose Change location and select this folder again."):
+            "One sync updates chats, media and readable files every five minutes, including in the tray. Anyone with folder access can read them. Check your sync app for upload completion.":
             "Choose an empty private folder or select an existing Vault folder from another PC. Use a shared location to sync across computers.");
         Say("LastSuccess",!connected?"":Value(cloud,"last_success_ts")==null?"No successful folder sync recorded yet.":
             "Last successful folder sync on this PC   ·   "+When(cloud,"last_success_ts"));
@@ -988,8 +988,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             Say("FolderStage","Sync folder unavailable");
             Say("FolderCounts","Reconnect the original folder. Vault will retry automatically.");
         }else if(On(cloud,"readable_pending")){
-            Say("FolderStage","Readable chats pending");
-            Say("FolderCounts","Vault will retry automatically. Check available space and folder access.");
+            Say("FolderStage","Preparing AI-readable chats");
+            Say("FolderCounts","Vault updates these files automatically in your saved folder.");
         }else if(Convert.ToInt64(cloud["unpushed_messages"])>0 || Convert.ToInt64(cloud["pending_remote_bundles"])>0 || On(cloud,"ai_cleanup_pending")){
             Say("FolderStage","Changes pending");
             Say("FolderCounts",CountText(cloud["unpushed_messages"],"message")+" to copy   ·   "+CountText(cloud["pending_remote_bundles"],"incoming bundle")+" to check");
@@ -1149,6 +1149,12 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Click("Share",()=>Share(false));
         Click("Unshare",()=>Share(true));
         Click("OpenLocal",()=>OpenStorageFolder("data_dir"));
+        Click("OpenReadable",async()=>{
+            CheckScope();
+            Say("FolderWarning","");
+            try{await OpenStorageFolder("readable_chats");}
+            catch(Exception ex){Say("FolderWarning",ex.Message);}
+        });
         Click("OpenShared",()=>OpenStorageFolder("cloud_sync_dir"));
         Click("ReviewScope",()=>{ReviewPrivacy();return Task.FromResult(0);});
         Click("SyncNow",async()=>{

@@ -390,6 +390,17 @@ class VaultApp:
             if latest is None or expected_path != str(latest[0]) or self.snapshot_identity(latest[0]) != latest:
                 raise RuntimeError("The AI folder has changed. Create a new folder before opening it.")
             return latest[0]
+        if key == "readable_chats":
+            from .cloud_sync import readable_archive_path, readable_indexes_present
+            if not self.db.get_setting("sync_v2_id"):
+                raise ValueError("Choose a Vault folder first.")
+            root = validate_sync_folder(self.db, Path(self.db.get_setting("sync_folder")))
+            target = readable_archive_path(self.db, root)
+            if self.db.get_sync_filter()["needs_review"]:
+                raise ValueError("Review privacy settings before opening readable chats.")
+            if self.db.get_setting("readable_pending") == "1" or not readable_indexes_present(target):
+                raise ValueError("Readable chats are updating. Wait for folder sync to finish or choose Sync now.")
+            return target
         if key == "ai_archive":
             target = self.active_ai_archive_dir()
             if not target.parent.is_dir():
@@ -418,7 +429,7 @@ class VaultApp:
                 raise FileNotFoundError("Reconnect the compact archive folder.")
             return target
         raise ValueError(
-            f"Unknown folder target '{target_key}'. Allowed targets: data_dir, ai_archive, ai_snapshot, media, usb_staging, cloud_sync_dir."
+            f"Unknown folder target '{target_key}'. Allowed targets: data_dir, ai_archive, readable_chats, ai_snapshot, media, usb_staging, cloud_sync_dir."
         )
 
     def open_allowed_folder(self, target_key: str, *, expected_path: str | None = None) -> dict[str, Any]:

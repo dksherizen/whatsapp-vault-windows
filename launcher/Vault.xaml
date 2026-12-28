@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.0"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.1"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0</TextBlock>
   </DockPanel>
@@ -125,12 +125,16 @@
        <DockPanel>
         <WrapPanel DockPanel.Dock="Right">
          <Button Name="Share" Style="{StaticResource Primary}" Content="Choose folder" IsEnabled="False"/>
-         <Button Name="SyncNow" Style="{StaticResource Primary}" Content="Sync now" Visibility="Collapsed"/>
+         <Button Name="SyncNow" Content="Sync now" Visibility="Collapsed"/>
          <Button Name="OpenShared" Content="Open folder" Visibility="Collapsed"/>
         </WrapPanel>
         <TextBlock Name="Mode" Text="Checking storage…" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="18"/>
        </DockPanel>
        <TextBlock Name="Shared" TextWrapping="Wrap" FontSize="17" Margin="0,6" Foreground="#006D60"/>
+       <WrapPanel Margin="0,8,0,4">
+        <Button Name="OpenReadable" Style="{StaticResource Primary}" Content="Open AI-readable chats" Visibility="Collapsed"/>
+        <TextBlock Name="ReadableHint" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="490" Margin="10,0,0,0"/>
+       </WrapPanel>
        <TextBlock Name="Scope" FontWeight="SemiBold" Margin="0,8,0,2" TextWrapping="Wrap"/>
        <TextBlock Name="ScopeDetail" TextWrapping="Wrap"/>
        <Border Background="White" CornerRadius="7" Padding="12" Margin="0,12,0,6">

@@ -1,4 +1,4 @@
-# WhatsApp Vault 2.0.0 for Windows
+# WhatsApp Vault 2.0.1 for Windows
 
 For a source checkout, run start-windows.bat with Python 3.12 installed. For a portable build, extract the whole ZIP to a fresh local folder. Start WhatsAppVault.exe. The python and whatsapp_vault directories must remain alongside the program. The installer adds a separate WhatsApp Vault 2.0 shortcut. This build has no in-app release checks or installation options.
 
@@ -18,7 +18,7 @@ Wait for any running import to finish before switching versions. Quit the prior 
 
 **Advanced** shows the local profile folder and total counts. Use **Open working copy** to find vault.db and the media folder. Keep them together on this PC. The separate outgoing selection shows what may be sent. **Privacy settings** opens the privacy controls.
 
-1. Choose **Choose folder**, pick a private synced folder, review the destination and counts, then select **Save and continue**. Sync starts immediately. **Change location** leaves previous files intact. For a previously connected Vault, select the same folder again to enable readable files under `Chats/PC-…`. Pages are regenerated from this PC’s outgoing selection. Do not edit generated files. The folder is unencrypted.
+1. Choose **Choose folder**, pick a private synced folder, review the destination and counts, then select **Save and continue**. Sync starts immediately. **Change location** leaves previous files intact. Existing 2.0 pairings automatically create readable files under `Chats/PC-…` during sync. **Open AI-readable chats** opens this PC’s index and monthly files. Start with `chats_index.csv`, then use just the relevant chat and month. Pages are regenerated from this PC’s outgoing selection. Do not edit generated files. The folder is unencrypted.
 2. Watch the current step on **Storage**. Percentages and remaining counts apply to that step. Elapsed time covers the whole folder check. Originals are verified before messages are published. A large first transfer can take time.
 3. **Folder up to date** means Vault finished the local exchange. **Last successful folder sync** excludes failed and incomplete attempts. Later checks with no new messages keep the previous transfer summary.
 4. Check **Google Drive for desktop → Sync activity** in the Windows taskbar to verify that uploads have finished. Vault cannot see Google’s upload queue. On a second PC, let Drive finish downloading, then check a few chats and attachments.

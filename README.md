@@ -1,6 +1,6 @@
 # WhatsApp Vault 2.0 for Windows
 
-[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.0/WhatsApp-Vault-Setup-2.0.0.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.0/WhatsAppVault-Windows-Portable.zip) · [Previous release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
+[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.1/WhatsApp-Vault-Setup-2.0.1.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.1/WhatsAppVault-Windows-Portable.zip) · [Previous release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
 
 Search iPhone WhatsApp history, preserve original attachments and keep PCs in sync through a private folder. Version 2.0 installs alongside 1.x and reuses the 2.0 preview profile.
 
@@ -8,7 +8,7 @@ Search iPhone WhatsApp history, preserve original attachments and keep PCs in sy
 
 Choose **Storage → Choose folder**, pick an empty private folder and select **Save and continue**. Local folders work offline. To sync across PCs, pick the same shared folder on both. Vault writes original files to `media`, sync data to `bundles` and readable Markdown and CSV pages to `Chats/PC-…`. Each PC maintains its own pages for its selected chats.
 
-Existing pairings keep syncing as before. To add readable files, use **Change location** and select your current folder again. Changing to a different folder leaves the previous copy in place. The working database stays private on this PC.
+Existing 2.0 pairings automatically create readable files on the next sync. Choose **Storage → Open AI-readable chats** and start with `chats_index.csv`. Anyone with folder access can read these files. Changing to a different folder leaves the previous copy in place. The working database stays private on this PC.
 
 On **Backup**, Vault now shows the current step and its percentage when available. When a transfer has finished but still needs a password, enter it and choose **Import Ready Backup Now**. To reuse a saved copy after restarting Vault, select it under **Existing backup** and choose **Import all without USB**. Only start Quick Backup or Media Backup to fetch changes from the iPhone.
 
