@@ -1,10 +1,10 @@
-; Per-user 2.0 program files are separate from both generations of vault data.
+; Per-user 2.1 program files are separate from both generations of vault data.
 Unicode True
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.0.10"
+  !define APP_VERSION "2.1.0"
 !endif
 
 !ifndef BUNDLE_DIR
@@ -15,14 +15,14 @@ Unicode True
   !define OUT_FILE "..\dist\WhatsApp-Vault-Setup-${APP_VERSION}.exe"
 !endif
 
-!define APP_NAME "WhatsApp Vault 2.0"
+!define APP_NAME "WhatsApp Vault 2.1"
 !define APP_PUBLISHER "WhatsApp Vault"
 !define APP_EXE "WhatsAppVault.exe"
-!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\WhatsAppVault2"
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\WhatsAppVault21"
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_FILE}"
-InstallDir "$LOCALAPPDATA\Programs\WhatsAppVault2"
+InstallDir "$LOCALAPPDATA\Programs\WhatsAppVault21"
 RequestExecutionLevel user
 SetCompressor lzma
 ShowInstDetails show
@@ -48,7 +48,7 @@ ShowUninstDetails show
 ; An in-app update waits until the existing tray process releases the install folder.
 Function .onInit
   ; Never install into the 1.x updater's /D path or the live profile.
-  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\WhatsAppVault2"
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\WhatsAppVault21"
   IfFileExists "$INSTDIR\WhatsAppVault.exe" 0 checkdata
   ClearErrors
   FileOpen $4 "$INSTDIR\WhatsAppVault.exe" a
@@ -56,7 +56,7 @@ Function .onInit
   FileClose $4
   Goto checkdata
   busy:
-  MessageBox MB_ICONSTOP "Quit WhatsApp Vault 2.0 from the system tray before installing." /SD IDOK
+  MessageBox MB_ICONSTOP "Quit WhatsApp Vault 2.1 from the system tray before installing." /SD IDOK
   Abort
   checkdata:
   IfFileExists "$INSTDIR\vault.db" 0 safe
@@ -86,8 +86,8 @@ Section "WhatsApp Vault (Required)" SecMain
   File /r "${BUNDLE_DIR}\*.*"
 
   ; Save install location for clean future upgrades
-  WriteRegStr HKCU "Software\WhatsAppVault2" "InstallDir" "$INSTDIR"
-  WriteRegStr HKCU "Software\WhatsAppVault2" "Version" "${APP_VERSION}"
+  WriteRegStr HKCU "Software\WhatsAppVault21" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "Software\WhatsAppVault21" "Version" "${APP_VERSION}"
 
   ; Write uninstaller
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -136,8 +136,6 @@ Section "Uninstall"
   Delete "$INSTDIR\BETA.md"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\requirements.txt"
-  Delete "$INSTDIR\rclone.exe"
-  Delete "$INSTDIR\rclone-README.txt"
   Delete "$INSTDIR\version.txt"
   Delete "$INSTDIR\Uninstall.exe"
   ; Non-recursive RMDir removes $INSTDIR only if empty
@@ -145,5 +143,5 @@ Section "Uninstall"
 
   ; Remove registry entries
   DeleteRegKey HKCU "${UNINST_KEY}"
-  DeleteRegKey HKCU "Software\WhatsAppVault2"
+  DeleteRegKey HKCU "Software\WhatsAppVault21"
 SectionEnd

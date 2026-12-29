@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
-from whatsapp_vault import cloud_sync as sync, vault_merge as merge
+from whatsapp_vault import cloud_sync as sync
+from checks import vault_merge as merge
 from whatsapp_vault.db import VaultDB
 
 

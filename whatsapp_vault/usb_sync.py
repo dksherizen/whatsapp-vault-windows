@@ -2132,7 +2132,7 @@ class USBSyncManager:
                     if target_dir is None:
                         include_media = False
                         media_notice = ("Could not reuse this iPhone’s Media Backup. Messages only this time. "
-                                        "Run Media Backup once to resume automatic media.")
+                                        "Choose Back Up Now with media to resume automatic media.")
             if pick_chats or not include_media:
                 if pick_chats and ":" in os.environ.get("USBMUXD_SOCKET_ADDRESS", ""):
                     raise ValueError("Use a local USB connection to the iPhone.")
@@ -2372,7 +2372,7 @@ class USBSyncManager:
                   or (callable(can_reuse) and not can_reuse(folder))):
                 raise _AutomaticBackupNotice(
                     "No usable backup index. Automatic backup stopped before a full transfer. "
-                    "Run Media Backup once to resume."
+                    "Choose Back Up Now with media to resume."
                 )
         with self._lock:
             if self._cancel_event.is_set():

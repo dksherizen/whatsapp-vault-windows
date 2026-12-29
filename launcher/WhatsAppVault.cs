@@ -104,7 +104,7 @@ namespace WhatsAppVaultLauncher
                 using (var tray = new NotifyIcon())
                 {
                     tray.Icon = LoadTrayIcon();
-                    tray.Text = "WhatsApp Vault 2.0";
+                    tray.Text = "WhatsApp Vault 2.1";
                     tray.Visible = true;
                     _desktop.BackupReminder = text => tray.ShowBalloonTip(10000, "WhatsApp Vault", text, ToolTipIcon.Info);
                     tray.BalloonTipClicked += (s, e) => {
@@ -116,7 +116,7 @@ namespace WhatsAppVaultLauncher
                     menu.Items.Add("Open WhatsApp Vault", null, (s, e) => OpenAppWindow(_launchUrl));
                     menu.Items.Add("Check Apple USB Driver", null, (s, e) => ShowAppleDriverStatusDialog());
                     menu.Items.Add(new ToolStripSeparator());
-                    menu.Items.Add("Quit Vault 2.0", null, async (s, e) =>
+                    menu.Items.Add("Quit Vault 2.1", null, async (s, e) =>
                     {
                         if (_quitting) return;
                         _quitting = true;

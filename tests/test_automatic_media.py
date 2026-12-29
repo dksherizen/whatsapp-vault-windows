@@ -201,7 +201,7 @@ def test_compatible_default_folder_is_used_and_provider_refusal_stops_before_wri
     assert phone.transfers == [("default", False, ["Message/Media/photo-2.jpg"])]
 
 
-def test_external_drive_keeps_incremental_backup_after_local_cleanup(phone, tmp_path, monkeypatch):
+def test_existing_external_profile_keeps_incremental_backup(phone, tmp_path, monkeypatch):
     from whatsapp_vault import external_storage as ext
     drive = tmp_path / "ssd"
     drive.mkdir()
@@ -209,8 +209,14 @@ def test_external_drive_keeps_incremental_backup_after_local_cleanup(phone, tmp_
     monkeypatch.setattr(ext, "_mounts", lambda: [])
     assert connect(phone)["transfer_mode"] == "full"
     app = phone.app
-    app.change_storage(dict(action="copy", folder=str(drive), confirm=True))
-    app.change_storage(dict(action="cleanup", confirm=app.backup_storage()["cleanup"]))
+    # Recreate a 2.0.10 profile whose backups have already been moved off this PC.
+    token = "b" * 32
+    (drive / ext.MARKER).write_text(token)
+    for local in (app.config.media_dir, phone.root):
+        local.rename(drive / local.name)
+        local.mkdir()
+    app.db.set_setting(ext.SETTING, json.dumps(dict(id=token, path=str(drive), volume="external")))
+    app.db.external = app.media_store.external = ext.ExternalStorage(app.db)
     assert len(phone.manager.list_staged_backups()) == 1
     marker = app.db.external.root() / ext.MARKER
     key = marker.read_bytes()

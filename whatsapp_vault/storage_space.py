@@ -5,7 +5,7 @@ import shutil
 import stat
 from pathlib import Path
 
-from .cloud_sync import get_cloud_sync_status, validate_sync_folder
+from .cloud_sync import validate_sync_folder
 
 if os.name == "nt":
     _size = ctypes.WinDLL("kernel32", use_last_error=True).GetCompressedFileSizeW
@@ -74,24 +74,6 @@ def destination(app):
     return folder
 
 
-def check_cleanup(app, folder):
-    if not app.sync_lock.acquire(blocking=False):
-        raise ValueError("Wait for folder sync to finish.")
-    try:
-        app.usb_manager._check_idle()
-        if not folder or folder != destination(app) or not app.db.get_setting("sync_v2_id"):
-            raise ValueError("Check disk space again after pairing.")
-        if folder.is_relative_to(app.config.data_dir.resolve()) or not in_onedrive(folder):
-            raise ValueError("Guided cleanup requires a separate recognized OneDrive folder.")
-        status = get_cloud_sync_status(app.db)
-        if (app.folder_progress.get("state") != "complete" or not (folder / "media").is_dir()
-                or any(status[key] for key in ("unpushed_messages", "pending_remote_bundles",
-                                               "readable_pending", "ai_cleanup_pending"))):
-            raise ValueError("Complete a folder sync on this PC before cleanup.")
-    finally:
-        app.sync_lock.release()
-
-
 def gib(size):
     return f"{size / 2**30:,.2f} GiB" if size >= 2**30 else f"{size / 2**20:,.2f} MiB"
 
@@ -139,11 +121,5 @@ def review(app):
         lines.append("Shared folder unavailable or changed. Reconnect it and check again.")
     if skipped:
         lines.append(f"Incomplete estimate · {skipped} inaccessible or linked entries skipped.")
-    elif folder and totals["Shared media"][0]:
-        try:
-            check_cleanup(app, folder)
-            result["eligible"] = str(folder)
-        except (RuntimeError, ValueError, OSError) as error:
-            lines.append(str(error))
     result["summary"] = "\n".join(lines)
     return result

@@ -15,9 +15,9 @@ import stat
 import time
 import uuid
 
-from . import cloud_sync as sync
-from .ai_archive import _file_digest as _digest
-from .db import VaultDB, normalize_jid
+from whatsapp_vault import cloud_sync as sync
+from whatsapp_vault.ai_archive import _file_digest as _digest
+from whatsapp_vault.db import VaultDB, normalize_jid
 
 RESERVE = 5 * 2**30
 
@@ -270,7 +270,7 @@ def _snapshot(db, plan, parent, progress):
     db.backup_to_file(saved)
     # Recovery is self-contained. Never route a restored copy back to a live drive.
     if getattr(db, "external", None) and db.external.binding:
-        from .external_storage import SETTING
+        from whatsapp_vault.external_storage import SETTING
         with closing(sqlite3.connect(saved)) as copy:
             copy.execute("DELETE FROM settings WHERE key=?", (SETTING,))
             copy.commit()

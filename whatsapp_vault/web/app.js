@@ -1205,7 +1205,7 @@
     $("staged-import-selected-btn").disabled = busy || !staged || !state.stagedPreviewSelectedJids.size;
     $("staged-preview-panel").inert = busy;
     $("usb-detect-btn").disabled = input.disabled = select.disabled = busy;
-    $("pick-usb-start").disabled = $("usb-start-btn").disabled = $("usb-media-btn").disabled = busy || (count > 1 && !udid);
+    $("pick-usb-start").disabled = $("usb-start-btn").disabled = $("usb-text-only").disabled = busy || (count > 1 && !udid);
     $("usb-picker").classList.toggle("hidden", count < 2);
     if (!count) return;
 
@@ -1536,7 +1536,7 @@
         udid: device,
         pick_chats: pickChats,
         include_media: !pickChats && media,
-        incremental: pickChats || $("usb-incremental").checked,
+        incremental: true,
         password: pickChats ? (verify && $("pick-refresh-password").value) || null
           : $("usb-password").value || rememberedUsb?.password || null,
       };
@@ -1550,7 +1550,7 @@
       ++usbStatusRequest;
       pickStatus("");
       renderUsbState(st);
-      if (!pickChats) showToast(media ? "Media Backup started." : "Quick Backup started. Existing media stays in your vault.");
+      if (!pickChats) showToast(media ? "Backing up messages and media." : "Backing up messages only. Previously saved media stays in your vault.");
     } catch (err) {
       if (pickChats) pickStatus(err.message, true);
       else showToast(err.message);
@@ -3635,8 +3635,7 @@
     };
     document.addEventListener("visibilitychange", refreshUsb);
     window.addEventListener("focus", refreshUsb);
-    $("usb-start-btn").addEventListener("click", () => startUsbBackup());
-    $("usb-media-btn").addEventListener("click", () => startUsbBackup(false, "", true));
+    $("usb-start-btn").addEventListener("click", () => startUsbBackup(false, "", !$("usb-text-only").checked));
     $("usb-cancel-btn").addEventListener("click", async () => {
       await api("/api/usb/cancel", { method: "POST", body: "{}" });
       loadUsbStatus();

@@ -24,15 +24,10 @@ def test_review_and_recheck(tmp_path, monkeypatch):
         seed(app.db, 0, 30, 4)
         app._refresh_after_import()
         report = storage_space.review(app)
-        assert report.get("eligible") == str(folder), report
+        assert set(report) == {"summary"}
         assert "USB backups" in report["summary"]
-        with pytest.raises(ValueError):
-            storage_space.check_cleanup(app, tmp_path)
-        app.folder_progress["state"] = "pending"
-        assert "eligible" not in storage_space.review(app)
-        app.folder_progress["state"] = "complete"
-        monkeypatch.delenv("OneDrive")
-        assert "eligible" not in storage_space.review(app)
+        assert "Shared media" in report["summary"]
+        assert "Local media" in report["summary"]
         assert stage.read_bytes() == b"keep"
 
 

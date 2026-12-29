@@ -65,7 +65,7 @@
       <div class="sidebar-foot">
         <button id="update-open" class="theme-btn" type="button">Check for updates</button>
         <button id="theme-toggle" class="theme-btn" type="button">Dark mode</button>
-        <div class="foot-meta" id="sidebar-version">Offline · v2.0.10</div>
+        <div class="foot-meta" id="sidebar-version">Offline · v2.1.0</div>
       </div>
     </aside>
 
@@ -299,8 +299,8 @@
             <div class="card-head">
               <div>
                 <h2>iPhone USB Backup</h2>
-                <p class="card-desc">Quick Backup saves messages and replies. Media Backup also collects available attachments. Each keeps its own history. Both leave previously saved media in your vault.</p>
-                <p class="muted-text">iOS can still send a device-wide backup over USB. Vault filters files on this PC and keeps the backup index. Media Backup may also keep contact databases.</p>
+                <p class="card-desc">Back up messages and available media. Vault requests changes since the last compatible backup.</p>
+                <p class="muted-text">iOS can still send a device-wide backup over USB. Vault filters files on this PC and keeps the backup index. Backups with media may also keep contact databases.</p>
               </div>
               <div class="head-inline-actions">
                 <span class="badge" id="usb-phase-badge">Idle</span>
@@ -329,8 +329,8 @@
             </div>
             <p class="muted-text" id="usb-auto-note" role="status">Enter the password before starting to import automatically. Vault keeps it in memory only.</p>
             <div class="card-actions">
-              <button id="usb-start-btn" class="btn btn-primary" type="button">Quick Backup</button>
-              <button id="usb-media-btn" class="btn btn-secondary" type="button">Media Backup</button>
+              <button id="usb-start-btn" class="btn btn-primary" type="button">Back Up Now</button>
+              <label class="inline-check"><input type="checkbox" id="usb-text-only"> Messages only for manual backups</label>
             </div>
             <div id="usb-windows" class="quiet-details hidden">
               <strong>Automatic backup on this PC</strong>
@@ -348,17 +348,10 @@
                 <input type="checkbox" autocomplete="off" id="usb-auto-media">
                 <span>Include attachments in automatic backups</span>
               </label>
-              <p class="muted-text">Vault requests changes since the last Media Backup. The first transfer can be large, and iOS can require a full transfer. Your saved sharing settings apply to attachments.</p>
+              <p class="muted-text">Vault requests changes since the last backup with media. The first transfer can be large, and iOS can require a full transfer. Your saved sharing settings apply to attachments.</p>
               <p class="muted-text" id="usb-auto-scope"></p>
               <p class="muted-text" id="usb-windows-status" role="status"></p>
             </div>
-            <div class="toggle-row">
-              <label class="inline-check">
-                <input id="usb-incremental" type="checkbox" checked>
-                <span>Reuse the latest compatible backup for this iPhone when available</span>
-              </label>
-            </div>
-
             <details class="quiet-details">
               <summary>Advanced (Device UDID)</summary>
               <div class="quiet-details-body">

@@ -67,7 +67,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.10')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.1.0')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 Wait-View {$win.FindName('Stage').Text.Contains('100%') -and $win.FindName('ReadyPanel').IsVisible}
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedItem.Tag.udid -eq 'SAMPLE'}
@@ -77,7 +77,9 @@ Invoke-VaultButton Staged
 Wait-View {$win.FindName('Import').IsEnabled -and $win.FindName('Sources').Items.Count -eq 2}
 $win.FindName('Tabs').SelectedIndex=2
 Wait-View {$win.FindName('Selection').Items.Count -eq 1}
-Wait-View {$win.FindName('DriveChoose').IsVisible -and !$win.FindName('DriveClean').IsVisible -and $win.FindName('DriveStatus').Text.Contains('This PC')}
+foreach ($retired in 'DriveChoose','DriveClean','DirectUpload','MergeFind','SpaceGuide','Quick','Full','Incremental') {
+    if ($win.FindName($retired)) {throw "Retired action is present: $retired"}
+}
 Wait-View {$win.FindName('LocalPath').Text.EndsWith('local') -and $win.FindName('Shared').Text.EndsWith('mirror')}
 Wait-View {$win.FindName('LocalCounts').Text.Contains('320 messages') -and $win.FindName('Scope').Text.Contains('320 messages')}
 Wait-View {$win.FindName('OpenReadable').IsVisible -and $win.FindName('OpenReadable').Content -eq 'Open AI-readable chats'}
@@ -85,11 +87,11 @@ Wait-View {$win.FindName('OpenShared').IsVisible -and $win.FindName('Share').Con
 Wait-View {$win.FindName('LastSuccess').Text.StartsWith('Last successful folder sync') -and $win.FindName('SyncInfo').Text.Contains('320 messages')}
 $type.GetMethod("CheckScope",$flags).Invoke($app,@())
 Wait-View {$win.FindName('Coverage').Text.Contains('320 messages') -and $win.WindowState -eq 'Maximized'}
-Wait-View {$win.FindName('DirectUpload').IsVisible -and $win.FindName('StopUpload').IsVisible}
-Invoke-VaultButton MergeFind
-Wait-View {$win.FindName('MergeFirst').Items.Count -gt 0 -and !$win.FindName('MergePublish').IsVisible -and $win.FindName('MergeSummary').Text.Contains("found")}
+Invoke-VaultButton ReviewScope
+Wait-View {$win.FindName('Tabs').SelectedIndex -eq 3 -and $win.FindName('PrivacyPanel').IsExpanded}
+$win.FindName('Tabs').SelectedIndex=2
 Invoke-VaultButton SpaceReview
-Wait-View {$win.FindName('SpaceReport').Text.Contains('USB backups') -and $win.FindName('SpaceReport').Text.Contains('Shared media') -and !$win.FindName('SpaceGuide').IsVisible}
+Wait-View {$win.FindName('SpaceReport').Text.Contains('USB backups') -and $win.FindName('SpaceReport').Text.Contains('Shared media')}
 $win.Close()
 if ($win.IsVisible) { throw 'Tray close failed' }
 Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Folder checked')}
@@ -143,8 +145,9 @@ Wait-View {!$win.FindName('ReadyPanel').IsVisible -and $win.FindName('Stage').Te
 Wait-View {$win.FindName('Password').Password.Length -eq 0 -and !$win.FindName('KeepPassword').IsChecked}
 Wait-View {$win.FindName('Logs').Text.StartsWith('Synthetic event 0') -and !$win.FindName('Logs').Text.Contains('test-only')}
 Wait-View {$win.FindName('ProgressLabel').Text.Contains('Password saved in Windows') -and $win.FindName('AutoLabel').Text.Contains('Off')}
-Wait-View {$win.FindName('AutoMedia').IsVisible -and $win.FindName('AutoMedia').IsEnabled -and $win.FindName('AutoMedia').Content -eq 'Messages + media'}
-Wait-View {$win.FindName('Remember').IsEnabled -and $win.FindName('Remember').Content -eq 'Messages only' -and !$win.FindName('Pause').IsVisible}
+Wait-View {$win.FindName('AutoMedia').IsVisible -and $win.FindName('AutoMedia').IsEnabled -and $win.FindName('AutoMedia').Content -eq 'Turn on automatic backup'}
+Wait-View {$win.FindName('BackUp').IsEnabled -and $win.FindName('BackUp').Content -eq 'Back Up Now' -and !$win.FindName('Pause').IsVisible}
+if ($win.FindName('BackupOptions').IsExpanded -or $win.FindName('ImportTools').IsExpanded -or $win.FindName('TextOnly').IsChecked) {throw "Unexpected backup defaults"}
 # Exercise the post-confirmation request with a stub Windows credential and no USB access.
 $setting=$type.GetMethod('SaveAutomatic',$flags).Invoke($app,@('SAMPLE',$true,$null))
 Wait-View {$setting.IsCompleted -and $win.FindName('AutoLabel').Text.Contains('Messages + media') -and !$win.FindName('AutoMedia').IsEnabled}
@@ -160,10 +163,12 @@ foreach ($serial in 'SAMPLE','OTHERPHONE') {
 $phones.SelectedIndex=0
 Wait-View {$win.FindName('PasswordHint').Text.Contains('use the saved password')}
 $phones.SelectedIndex=1
-Invoke-VaultButton Quick
-Wait-View {$win.FindName('UnlockLater').IsVisible -and $win.FindName('PasswordHint').Text.Contains('press Enter to start Quick Backup')}
-Invoke-VaultButton Full
-Wait-View {$win.FindName('PasswordHint').Text.Contains('press Enter to start Media Backup')}
+Invoke-VaultButton BackUp
+Wait-View {$win.FindName('UnlockLater').IsVisible -and $win.FindName('PasswordHint').Text.Contains('press Enter to start a backup with media')}
+$win.FindName('BackupOptions').IsExpanded=$true
+$win.FindName('TextOnly').IsChecked=$true
+Invoke-VaultButton BackUp
+Wait-View {$win.FindName('PasswordHint').Text.Contains('press Enter to start a messages-only backup')}
 $win.Hide()
 $win.Show()
 $win.FindName('Tabs').SelectedIndex=0

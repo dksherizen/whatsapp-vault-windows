@@ -97,8 +97,6 @@ class VaultApp:
         self.media_store = MediaStore(self.config.media_dir)
         self.db = VaultDB(self.config.db_path, media_store=self.media_store)
         self.token = token or secrets.token_urlsafe(24)
-        from .vault_merge import MergeSession
-        self.merge = MergeSession()
         self.space_scan = threading.Lock()
         self.sync_lock = threading.RLock()
         # Immutable snapshots let the desktop poll even during a bulk SQLite write.
@@ -122,7 +120,6 @@ class VaultApp:
         self.updates = Updates(self.db)
         self.request_lock = threading.Lock()
         self.active_posts = 0
-        self.moving_storage = False
         self.desktop_attached = False
 
     def begin_update(self, version):
@@ -203,25 +200,7 @@ class VaultApp:
         return dict(staging=str(root / "usb_staging"), vault=str(self.config.data_dir),
                     free_bytes=free(root) if online else None, media=str(root / "media"),
                     local_free=free(self.config.data_dir) if binding else None,
-                    external=bool(binding), offline=not online, progress=external.progress,
-                    copied_bytes=binding.get("size", 0),
-                    cleanup=binding["id"] if online and binding.get("receipt") else "")
-
-    def change_storage(self, body):
-        if not self.sync_lock.acquire(blocking=False):
-            raise RuntimeError("Wait for folder sync to finish.")
-        try:
-            worker = self.enrich_manager.worker
-            if worker and worker.is_alive():
-                raise RuntimeError("Wait for media processing to finish.")
-            with self.usb_manager.previous_import_session():
-                result = self.db.external.run(body)
-                if body.get("action") == "copy":
-                    self.pending_media = None
-                    self.usb_manager.storage_changed()
-                return result
-        finally:
-            self.sync_lock.release()
+                    external=bool(binding), offline=not online)
 
     def sync_snapshot(self):
         snapshot = self.folder_progress.copy()
@@ -267,6 +246,8 @@ class VaultApp:
                 return {"state": "busy"}
             if self.db.get_sync_filter()["needs_review"]:
                 return {"state": "review"}
+            if self.db.get_setting("direct_id"):
+                return {"state": "legacy"}
             if self.db.get_setting("upload_paused") == "1":
                 return {"state": "paused"}
             report = self.sync_folder(Path(folder), refresh_ai_archive=False)
@@ -776,7 +757,13 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     except ValueError:
                         limit = 5000
                     chats = self.server.app.db.list_chats(search=search, kind=kind, limit=limit)
-                self._send_json({"chats": chats})
+                payload = {"chats": chats}
+                if raw_limit == "all" and not chats and self.server.app.desktop_attached:
+                    local = os.getenv("LOCALAPPDATA")
+                    payload["previous_available"] = bool(
+                        local and not self.server.app.db.get_setting("sync_folder")
+                        and (Path(local) / "WhatsAppVault" / "vault.db").is_file())
+                self._send_json(payload)
                 return
             if path.startswith("/api/chats/") and path.endswith(("/messages", "/timeline")):
                 parts = path.strip("/").split("/")
@@ -848,9 +835,6 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/sync/conflicts":
                 self._send_json({"conflicts": self.server.app.db.conflict_samples()})
-                return
-            if path == "/api/merge/progress":
-                self._send_json({"progress": self.server.app.merge.progress})
                 return
             if path == "/api/sync/status":
                 app = self.server.app
@@ -953,20 +937,12 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             if app.updates.installing:
                 self._send_json({"error": "Vault is restarting for an update."}, status=HTTPStatus.CONFLICT)
                 return
-            if app.moving_storage or (path == "/api/storage/external" and app.active_posts):
-                self._send_json({"error": "Storage is busy. Wait for the current operation to finish."},
-                                status=HTTPStatus.CONFLICT)
-                return
-            if path == "/api/storage/external":
-                app.moving_storage = True
             app.active_posts += 1
         try:
             self._handle_post(path, app)
         finally:
             with app.request_lock:
                 app.active_posts -= 1
-                if path == "/api/storage/external":
-                    app.moving_storage = False
 
     def _handle_post(self, path: str, app: VaultApp) -> None:
         try:
@@ -1249,77 +1225,29 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     self._send_json({"report": report.to_dict(), "hooks": hooks, "sync_filter": app.db.get_sync_filter()})
                     return
 
-            if path == "/api/storage/external" and app.desktop_attached:
-                self._send_json(app.change_storage(self._read_json_body()))
-                return
-
-            if path == "/api/merge" and app.desktop_attached:
-                body = self._read_json_body()
-                if not app.sync_lock.acquire(blocking=False):
-                    raise RuntimeError("Wait for the current sync or merge to finish.")
-                try:
-                    worker = app.enrich_manager.worker
-                    if worker and worker.is_alive():
-                        raise RuntimeError("Wait for media processing to finish.")
-                    with app.usb_manager.previous_import_session():
-                        result = app.merge.run(app.db, body)
-                finally:
-                    app.sync_lock.release()
-                self._send_json(result)
-                return
-
-            if path == "/api/storage/upload":
-                from .onedrive import connect
-                body = self._read_json_body()
-                action = body.get("action")
-                if action == "pause":
-                    app.db.set_setting("upload_paused", "1")
-                elif action in ("direct", "folder", "resume"):
-                    if not app.sync_lock.acquire(blocking=False):
-                        raise RuntimeError("Wait for the current sync to stop, then try again.")
-                    try:
-                        app.usb_manager._check_idle()
-                        self._check_expected_filter(body, required=True, allow_empty=True)
-                        if not body.get("folder") or app.db.get_setting("sync_folder") != body["folder"]:
-                            raise ValueError("Location changed. Reload Storage.")
-                        if action == "direct":
-                            app.db.set_setting("upload_paused", "0")
-                            try:
-                                connect(app.db)
-                            except Exception:
-                                app.db.set_setting("upload_paused", "1")
-                                raise
-                        elif action == "folder":
-                            app.db.set_settings({"direct_id": "", "folder_copy_confirmed": "1", "upload_paused": "0"})
-                        elif app.db.get_setting("direct_id"):
-                            app.db.set_setting("upload_paused", "0")
-                        else:
-                            raise ValueError("Choose direct upload or folder copies.")
-                    finally:
-                        app.sync_lock.release()
-                else:
-                    raise ValueError("Unknown upload action.")
-                self._send_json({"ok": True})
-                return
-
             if path == "/api/storage/space":
-                from .storage_space import review, check_cleanup, destination
-                body = self._read_json_body()
+                from .storage_space import review
+                if self._read_json_body():
+                    raise ValueError("Disk space review is read-only.")
                 if not app.space_scan.acquire(blocking=False):
                     raise ValueError("A disk review is already running.")
                 try:
-                    if body.get("verified"):
-                        folder = destination(app)
-                        if str(folder) != body["verified"]:
-                            raise ValueError("Folder changed. Check disk space again.")
-                        check_cleanup(app, folder)
-                        os.startfile(str(folder))
-                        result = {"opened": True}
-                    else:
-                        result = review(app)
+                    self._send_json(review(app))
                 finally:
                     app.space_scan.release()
-                self._send_json(result)
+                return
+
+            if path == "/api/sync/resume":
+                body = self._read_json_body()
+                with app.sync_lock, app.usb_manager.previous_import_session():
+                    self._check_expected_filter(body, required=True, allow_empty=True)
+                    folder = app.db.get_setting("sync_folder")
+                    if (not folder or folder != body.get("folder") or app.db.get_setting("direct_id")
+                            or not app.db.get_setting("sync_v2_id")):
+                        raise ValueError("Review the current folder in Storage before resuming.")
+                    validate_sync_folder(app.db, Path(folder))
+                    app.db.set_setting("upload_paused", "0")
+                self._send_json({"ok": True})
                 return
 
             if path == "/api/sync/auto":

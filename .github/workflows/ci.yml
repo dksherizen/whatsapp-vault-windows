@@ -139,7 +139,10 @@ jobs:
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
           $setup = (Resolve-Path "dist/WhatsApp-Vault-Setup-$ver.exe").Path
-          $target = Join-Path $env:LOCALAPPDATA "Programs\WhatsAppVault2"
+          $target = Join-Path $env:LOCALAPPDATA "Programs\WhatsAppVault21"
+          $legacy = Join-Path $env:LOCALAPPDATA "Programs\WhatsAppVault2"
+          New-Item -ItemType Directory -Path $legacy | Out-Null
+          Set-Content "$legacy\version.txt" "2.0.10"
           $old = Join-Path $env:RUNNER_TEMP "Original Vault"
           New-Item -ItemType Directory -Path $old | Out-Null
           Set-Content "$old\vault.db" "synthetic"
@@ -159,6 +162,7 @@ jobs:
           $process = Start-Process "$target\Uninstall.exe" -ArgumentList "/S _?=$target" -Wait -PassThru
           if ($process.ExitCode -ne 0 -or (Test-Path "$target\WhatsAppVault.exe")) { throw "Uninstall failed" }
           if ((Get-Content "$old\vault.db") -ne "synthetic") { throw "Original profile changed" }
+          if ((Get-Content "$legacy\version.txt") -ne "2.0.10") { throw "2.0 installation changed" }
           foreach ($entry in $before) {
             if ((Get-FileHash $entry.Path).Hash -ne $entry.Hash) { throw "Profile changed" }
           }
@@ -171,23 +175,3 @@ jobs:
             dist/WhatsApp-Vault-Setup-${{ steps.ver.outputs.version }}.exe
             dist/WhatsAppVault-Windows-Portable.zip
           retention-days: 30
-
-  attach-draft:
-    if: github.ref == 'refs/heads/beta/2.0' && github.event.head_commit.message == 'Package WhatsApp Vault 2.0.10 for Windows'
-    needs: [test, native-beta, build-windows-bundle]
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: WhatsAppVault-Windows-v2.0.10
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -eu
-          gh api repos/$GH_REPO/releases/501847378 | jq -e '.draft and .tag_name=="v2.0.10" and (.assets | length)==0'
-          unzip -tq WhatsAppVault-Windows-Portable.zip
-          sha256sum WhatsApp-Vault-Setup-2.0.10.exe WhatsAppVault-Windows-Portable.zip
-          gh release upload v2.0.10 WhatsApp-Vault-Setup-2.0.10.exe WhatsAppVault-Windows-Portable.zip

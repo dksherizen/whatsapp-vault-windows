@@ -232,7 +232,7 @@ def check_usb_picker(page):
     with page.expect_request("**/api/usb/start") as request:
         start.click()
     assert request.value.post_data_json["udid"] == phones[1]["udid"]
-    assert request.value.post_data_json["include_media"] is False
+    assert request.value.post_data_json["include_media"] is True
     page.click("summary:has-text('Advanced (Device UDID)')")
     advanced.fill("")
     expect(start).to_be_disabled()
@@ -275,13 +275,15 @@ def check_usb_auto_import(page):
     start.click()
     expect(start).to_be_enabled()
     assert sent[2]["password"] is None and not sent[2]["udid"]
-    assert not any(job["include_media"] for job in sent)
-    page.click("#usb-media-btn")
-    expect(start).to_be_enabled()
-    assert sent[-1]["include_media"] is True
+    assert all(job["include_media"] and job["incremental"] for job in sent)
+    page.check("#usb-text-only")
     start.click()
     expect(start).to_be_enabled()
-    assert sent[-1]["include_media"] is False
+    assert sent[-1]["include_media"] is False and sent[-1]["incremental"]
+    page.uncheck("#usb-text-only")
+    start.click()
+    expect(start).to_be_enabled()
+    assert sent[-1]["include_media"] is True
     page.unroute("**/api/usb/start", finish)
 
 
@@ -358,7 +360,7 @@ def check_windows_usb(page):
         page.click("#usb-start-btn")
     payload = request.value.post_data_json
     assert payload["use_saved"] and payload["password"] is None and payload["udid"] == "PHONE-A"
-    assert not payload["include_media"]
+    assert payload["include_media"]
     page.uncheck("#usb-auto-media")
     expect(page.locator("#usb-auto-scope")).to_contain_text("Messages only")
     page.click("#usb-forget-password")

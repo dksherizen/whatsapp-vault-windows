@@ -15,8 +15,9 @@ test("index.html has semantic landmarks, bespoke icon, calm layout, and the curr
   const version = fs.readFileSync(path.resolve(webDir, "../../version.txt"), "utf8").trim();
   assert.ok(html.includes("Offline · v" + version));
   assert.match(html, /Google Drive, OneDrive, Dropbox/);
-  assert.match(html, /id="usb-start-btn" class="btn btn-primary" type="button">Quick Backup/);
-  assert.match(html, /id="usb-media-btn".*>Media Backup/);
+  assert.match(html, /id="usb-start-btn" class="btn btn-primary" type="button">Back Up Now/);
+  assert.doesNotMatch(html, /id="usb-media-btn"/);
+  assert.match(html, /id="usb-text-only"/);
   assert.doesNotMatch(html, /id="usb-include-media"/);
   assert.match(html, /Compact text archive/);
   assert.match(html, /AI Archive/);

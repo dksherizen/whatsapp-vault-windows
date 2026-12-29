@@ -188,8 +188,12 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(e.Source!=tabs) return;
             if(tabs.SelectedIndex!=0)StopNote();
             Say("Status","");
-            if(tabs.SelectedIndex==1) await Run(UsbStatus);
-            if(tabs.SelectedIndex==2) {
+            if(tabs.SelectedIndex==1){
+                await Run(UsbStatus);
+                if(Get<ComboBox>("Phones").Items.Count==0 && !usbBusy && !readyEncrypted && !driveOffline)
+                    B("Detect").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            if(tabs.SelectedIndex>=2) {
                 if(scope==null) await Run(Archive);
                 else await Run(async()=>{
                     var reply=await Api("sync/status");
@@ -206,7 +210,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(DateTime.UtcNow>=nextSync) await AutoSync();
             if(BackupReminder!=null && ticks%300==0 && !usbBusy)await Run(CheckReminder);
             ++ticks;
-            if(tabs.SelectedIndex==2 && ticks%5==0 && Window.IsVisible) await Run(async()=>{
+            if(tabs.SelectedIndex==3 && ticks%5==0 && Window.IsVisible) await Run(async()=>{
                 var state=await Api("enrich/status");
                 Say("Enrichment",S(state,"status")+"  "+S(state,"message"));
             });
@@ -225,7 +229,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Get<TextBlock>("AutoStatus").Foreground=ok?Brushes.SeaGreen:Brushes.SaddleBrown;
     }
     async Task AutoSync(){
-        if(autoRunning || driveWorking || driveOffline)return;
+        if(autoRunning || driveOffline)return;
         autoRunning=true;
         int current=pairing;
         nextSync=DateTime.MaxValue;
@@ -243,6 +247,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(state=="offline"){ SyncLabel("Sync paused · Reconnect backup drive"); return; }
             if(state=="local"){ SyncLabel(""); return; }
             if(state=="busy"){ SyncLabel("Vault busy · Will retry"); return; }
+            if(state=="legacy"){ SyncLabel("Sync paused · Use 2.0.10 for direct uploads"); return; }
             if(state=="paused"){ SyncLabel("Uploads paused · See Storage"); return; }
             if(state=="review"){ SyncLabel("Auto sync paused · Review privacy"); Say("FolderWarning","Review and save your privacy settings to resume syncing."); return; }
             var report=(Row)response["report"];
@@ -286,7 +291,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             Data=r,Title=S(r,"title"),Preview=S(r,"last_message_preview").Replace("\n"," "),
             CountLabel=String.Format("{0:N0}",r["message_count"])
         }).ToList();
-        Get<Border>("PreviousPanel").Visibility=people.Count==0?Visibility.Visible:Visibility.Collapsed;
+        Get<Border>("PreviousPanel").Visibility=people.Count==0 && On(reply,"previous_available")?Visibility.Visible:Visibility.Collapsed;
         Say("Status",CountText(people.Count,"chat")+"     "+CountText(people.Sum(x=>Convert.ToInt64(x.Data["message_count"])),"message")+"     •     Local vault");
         Filter();
         if(chat==null && chats.Items.Count>0) chats.SelectedIndex=0;
@@ -522,7 +527,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
     string savedPhone, lastJob;
     string Device() {
         var item=Get<ComboBox>("Phones").SelectedItem as ComboBoxItem;
-        if(item==null) throw new Exception("Detect and choose your iPhone first.");
+        if(item==null) throw new Exception("Connect and unlock your iPhone, then refresh devices.");
         return (string)item.Tag;
     }
     string Password() {return Get<PasswordBox>("Password").Password;}
@@ -540,9 +545,9 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Flag("KeepPassword").Content=saved?"Update saved password after import":"Remember password on this PC";
         B("UnlockLater").Visibility=pendingStart!=""?Visibility.Visible:Visibility.Collapsed;
         Say("PasswordHint",readyEncrypted?"Enter your encrypted backup password and press Enter to finish importing.":
-            pendingStart!=""?"Enter the iPhone backup password and press Enter to start "+(pendingStart=="Full"?"Media Backup.":"Quick Backup."):
+            pendingStart!=""?"Enter the iPhone backup password and press Enter to start "+(pendingStart=="media"?"a backup with media.":"a messages-only backup."):
             saved?"Saved in Windows for this iPhone. Leave blank to use the saved password. "+
-                (automaticEnabled?"Automatic backup is on · "+AutoMode(automaticMedia):"Choose an automatic backup mode below to start on connection."):
+                (automaticEnabled?"Automatic backup is on · "+AutoMode(automaticMedia):"Turn on automatic backup to start on connection."):
             "Vault imports automatically after transfer. Remembering a password does not enable automatic backups.");
     }
     void FocusPassword(){
@@ -562,17 +567,16 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(readyEncrypted){
             if(!Confirm("A transfer is already saved and waiting for your password. Start another transfer instead of finishing that import?"))return;
         }else if(!later && !saved && Password()=="" && (Yes("KeepPassword") || copies.Any(r=>On(r,"encrypted")))){
-            pendingStart=media?"Full":"Quick";
+            pendingStart=media?"media":"text";
             PasswordHint();
             FocusPassword();
             return;
         }
-        if(!Yes("Incremental") && copies.Length>0 && !Confirm("Start a full transfer instead of reusing the saved backup?"))return;
         if(scope!=null)CheckScope();
         Say("Status","Starting backup and automatic import…");
         bool remember=!saved && Yes("KeepPassword") && Password()!="";
         await Api("usb/start",new {udid=id,password=saved?null:Password(),use_saved=saved,
-            remember_password=remember,incremental=Yes("Incremental"),include_media=media});
+            remember_password=remember,incremental=true,include_media=media});
         pendingStart="";
         Flag("KeepPassword").IsChecked=false;
         Get<PasswordBox>("Password").Clear();
@@ -610,16 +614,20 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
 
     void UpdateActions(){
         var item=Get<ComboBox>("Sources").SelectedItem as ComboBoxItem;
-        bool idle=!driveOffline && !driveWorking && !usbBusy && !importingSaved && !pendingClicks.Overlaps(new[]{"Quick","Full","Pick","ReadyImport","Import","Preview","UnlockLater","LegacyCsv"});
+        bool idle=!driveOffline && !usbBusy && !importingSaved && !pendingClicks.Overlaps(new[]{"BackUp","Pick","ReadyImport","Import","Preview","UnlockLater","LegacyCsv"});
         B("Cancel").IsEnabled=canCancel && !pendingClicks.Contains("Cancel");
         B("Import").IsEnabled=idle && item!=null && !On((Row)item.Tag,"pick_chats");
         B("Preview").IsEnabled=idle && item!=null;
         B("LegacyCsv").IsEnabled=idle;
-        B("Quick").IsEnabled=B("Full").IsEnabled=B("Pick").IsEnabled=idle;
+        B("BackUp").IsEnabled=B("Pick").IsEnabled=Flag("TextOnly").IsEnabled=idle;
+        B("Cancel").Visibility=canCancel?Visibility.Visible:Visibility.Collapsed;
+        Say("BackupMode",Yes("TextOnly")?"Messages only":"Messages + media");
         B("ReadyImport").IsEnabled=idle && readyPath!="";
         B("UnlockLater").IsEnabled=idle;
         bool changingAuto=pendingClicks.Overlaps(new[]{"AutoMedia","Remember","Pause","Forget"});
         bool canEnable=idle && credentialsAvailable && !readyEncrypted && !changingAuto;
+        B("AutoMedia").Visibility=automaticEnabled && automaticMedia?Visibility.Collapsed:Visibility.Visible;
+        B("AutoMedia").Content=automaticEnabled?"Include media automatically":"Turn on automatic backup";
         B("AutoMedia").IsEnabled=canEnable && !(automaticEnabled && automaticMedia);
         B("Remember").IsEnabled=canEnable && !(automaticEnabled && !automaticMedia);
         B("Pause").IsEnabled=automaticEnabled && !changingAuto;
@@ -652,7 +660,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(S(r,"path")==wanted)sources.SelectedItem=item;
         }
         if(sources.Items.Count==1 && readyPath=="")sources.SelectedIndex=0;
-        string info=sources.Items.Count==0?"No completed backups found in this 2.0 profile.":
+        string info=sources.Items.Count==0?"No completed backups found in this profile.":
             sources.Items.Count+" saved here. "+(sources.SelectedIndex<0?"Choose a backup below.":"Review the selected backup below.");
         if(usbBusy)info="Vault is busy. A backup being updated may be unavailable until the iPhone finishes. This list will refresh automatically.";
         else if(On(result,"incomplete"))info+=" An unfinished backup cannot be imported.";
@@ -710,13 +718,13 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         bool reuse=SavedFor(phone) && Password()=="";
         if(!reuse && Password()==""){
             FocusPassword();
-            throw new Exception("Enter the iPhone backup password above, then choose the automatic backup mode.");
+            throw new Exception("Enter your iPhone backup password above, then turn on automatic backup.");
         }
         if(scope!=null)CheckScope();
         string prompt="Enable "+AutoMode(media)+" on USB connection for iPhone …"+phone.Substring(Math.Max(0,phone.Length-6))+"?\n\n"+
             (reuse?"Vault will use the password saved in Windows. ":"Vault will save your backup password in Windows Credential Manager. ")+
             "A backup can start now if the phone is connected. Vault imports all chats and syncs your saved selection."+
-            (media?"\n\nThis includes available attachments. Vault requests changes since the last Media Backup. The first transfer can be large, and iOS can require a full transfer.":"");
+            (media?"\n\nThis includes available attachments. Vault requests changes since the last backup with media. The first transfer can be large, and iOS can require a full transfer.":"");
         if(!Confirm(prompt))return;
         await SaveAutomatic(phone,media,reuse?null:Password());
     }
@@ -728,7 +736,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
     }
     void BindBackup() {
         Click("Previous",async()=>{
-            if(!Confirm("Copy all saved chats, messages and available original files from the previous Windows Vault on this PC?\n\nThis works only in an empty local 2.0 vault. The old vault and backups stay in place. No cloud upload or phone connection will start."))return;
+            if(!Confirm("Copy all saved chats, messages and available original files from the previous Windows Vault on this PC?\n\nThis works only in an empty local vault. The old vault and backups stay in place. No cloud upload or phone connection will start."))return;
             Say("PreviousInfo","Copying and verifying originals. Large vaults can take several minutes. Leave Vault open.");
             try{
                 var result=await Api("import/previous-vault",new {confirm=true});
@@ -746,7 +754,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
                 devices.Items.Add(new ComboBoxItem {Tag=id,Content=S(r,"name")+"   iPhone   …"+id.Substring(id.Length-8)});
             }
             if(devices.Items.Count==1)devices.SelectedIndex=0;
-            Say("Status",devices.Items.Count==0?"No iPhone detected. Unlock the phone and check Apple Devices.":"Select the iPhone to back up.");
+            Say("Status",devices.Items.Count==0?"No iPhone detected. Unlock the phone and check Apple Devices.":devices.Items.Count==1?"iPhone detected.":"Select the iPhone to back up.");
         });
         Get<ComboBox>("Phones").SelectionChanged+=(s,e)=>{
             pendingStart="";
@@ -758,14 +766,18 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         };
         Get<PasswordBox>("Password").PreviewKeyDown+=(s,e)=>{
             if(e.Key!=Key.Enter || e.IsRepeat || Password()=="")return;
-            string action=readyEncrypted?"ReadyImport":pendingStart;
+            string action=readyEncrypted?"ReadyImport":pendingStart!=""?"BackUp":"";
             if(action=="" || !B(action).IsEnabled)return;
             e.Handled=true;
             B(action).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         };
-        Click("UnlockLater",()=>pendingStart==""?Task.FromResult(0):Start(pendingStart=="Full",true));
-        Click("Quick",()=>Start(false));
-        Click("Full",()=>Start(true));
+        Flag("TextOnly").Click+=(s,e)=>{
+            pendingStart="";
+            PasswordHint();
+            UpdateActions();
+        };
+        Click("UnlockLater",()=>pendingStart==""?Task.FromResult(0):Start(pendingStart=="media",true));
+        Click("BackUp",()=>Start(!Yes("TextOnly")));
         Click("Cancel",async()=>{if(Confirm("Cancel this transfer?"))await Api("usb/cancel",new {});});
         Click("AutoMedia",()=>EnableAutomatic(true));
         Click("Remember",()=>EnableAutomatic(false));
@@ -887,7 +899,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Click("Pick",async()=>{
             string phone=Device();
             if(!Confirm("Prepare a new list of chats by USB? After it completes, choose Find local Vault backups and preview the Pick chats entry."))return;
-            await Api("usb/start",new {udid=phone,pick_chats=true,password=Password(),incremental=Yes("Incremental")});
+            await Api("usb/start",new {udid=phone,pick_chats=true,password=Password(),incremental=true});
             Get<PasswordBox>("Password").Clear();
             await UsbStatus();
         });
@@ -967,7 +979,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Get<PasswordBox>("Password").Clear();
         scope=null;
         await LoadChats();
-        if(tabs.SelectedIndex==2)await Archive();
+        if(tabs.SelectedIndex>=2)await Archive();
         if(chat!=null)await Page("latest");
     }
     async Task PollPhone(){
@@ -1008,8 +1020,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         double n=Convert.ToDouble(bytes);
         return n>0 && n<10000000?"<0.01 GB":(n/1000000000.0).ToString("N2")+" GB";
     }
-    bool driveOffline,driveWorking;
-    string driveCleanup="",drivePath="",driveProgress="";
+    bool driveOffline;
+    string drivePath="";
     void BackupStorage(Row data){
         var storage=(Row)data["storage"];
         string root=S(storage,"staging"), path=S(data,"backup_folder");
@@ -1021,15 +1033,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         }
         driveOffline=offline;
         drivePath=root;
-        driveProgress=S(storage,"progress");
-        driveCleanup=S(storage,"cleanup");
-        B("DriveChoose").Visibility=external?Visibility.Collapsed:Visibility.Visible;
-        B("DriveClean").Visibility=driveCleanup==""?Visibility.Collapsed:Visibility.Visible;
-        B("DriveClean").Content="Free verified local copies… ("+GB(storage["copied_bytes"])+" originally copied)";
-        string note="Backup drive disconnected or unrecognized. Reconnect it for backups, media and sync. You can still read chats.";
-        Say("DriveStatus",driveProgress!=""?driveProgress:offline?note:external?
-            "Connected   ·   "+Path.GetDirectoryName(root)+"   ·   "+(Value(storage,"free_bytes")==null?"Free space unknown":GB(storage["free_bytes"])+" free"):
-            "This PC   ·   "+S(storage,"vault"));
+        string note="Reconnect the backup drive for backups, media and sync. You can still read chats.";
         if(On(data,"staged_import"))path=S(data,"ready_path");
         string drive=Path.GetPathRoot(root).TrimEnd(Path.DirectorySeparatorChar);
         object free=Value(storage,"free_bytes");
@@ -1061,9 +1065,9 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         B("Pause").Visibility=automaticEnabled?Visibility.Visible:Visibility.Collapsed;
         B("Forget").Visibility=savedPhone!="" || S(auto,"notice")!=""?Visibility.Visible:Visibility.Collapsed;
         Say("AutoHint",S(auto,"notice")!=""?S(auto,"notice"):!credentialsAvailable?"Windows Credential Manager is unavailable.":
-            !automaticEnabled?"Choose a mode once. Leave Vault running in the tray and unlock your iPhone when prompted.":
-            automaticMedia?"Vault requests changes from the last Media Backup, then imports and updates your paired folder.":
-            "Choose Messages + media to include new attachments when you connect.");
+            !automaticEnabled?"Turn this on to import messages and media when you plug in. Keep Vault running in the tray.":
+            automaticMedia?"Vault requests changes from the last backup with media, then imports and updates your paired folder.":
+            "Messages only. Use Include media automatically to add attachments on connection.");
         var state=S(data,"status");
         bool active=state=="running" || state=="importing";
         bool wasBusy=usbBusy;
@@ -1113,8 +1117,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(S(data,"media_notice")!="")phone+="   ·   Media pending";
         }
         Activity("PhoneActivity",phone==""?"":"iPhone   ·   "+phone,active?percent:0);
-        if(driveProgress!="")Activity("PhoneActivity",driveProgress,0);
-        else if(driveOffline && !active)Activity("PhoneActivity","Reconnect your backup drive for media, backup and sync. Text chats are available.",0);
+        if(driveOffline && !active)Activity("PhoneActivity","Reconnect your backup drive for media, backup and sync. Text chats are available.",0);
         Say("Stage",stage);
         string counts=state=="running"?"   ·   "+S(data,"kept_files")+" files saved   ·   "+S(data,"discarded_files")+" skipped":"";
         var report=Value(data,"last_report") as Row;
@@ -1258,12 +1261,17 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         return String.Format("{0:N0} chats   ·   {1:N0} messages   ·   {2:N0} linked originals",
             Arr(f,"effective_chat_ids").Length,c["messages"],c["originals"]);
     }
+    bool legacyDirect,folderPaused;
+    string pairedFolder="";
     void FolderControls(){
         bool available=!folderRunning && !autoRunning && !manualSync;
         foreach(string key in new[]{"SyncNow","Unshare","SaveScope","Reload"})
             B(key).IsEnabled=available && !pendingClicks.Contains(key);
         B("SyncNow").Content=available?"Sync now":"Syncing…";
-        B("Share").IsEnabled=scope!=null && !pendingClicks.Contains("Share") && available;
+        B("SyncNow").IsEnabled &= !legacyDirect && !folderPaused;
+        B("Unshare").IsEnabled &= !legacyDirect;
+        B("ResumeFolder").IsEnabled=available && !pendingClicks.Contains("ResumeFolder");
+        B("Share").IsEnabled=!legacyDirect && scope!=null && !pendingClicks.Contains("Share") && available;
     }
     void StorageOverview(Row reply){
         var cloud=(Row)reply["cloud_sync"];
@@ -1275,24 +1283,22 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Say("LocalCounts",String.Format("{0:N0} chats   ·   {1:N0} messages   ·   {2:N0} originals",
             cloud["local_chats"],cloud["local_messages"],cloud["local_originals"]));
         Say("Mode",connected?(On(cloud,"reachable")?"Saved to":"Folder offline"):"Where should Vault save your chats?");
-        uploadFolder=folderPath;
-        Get<StackPanel>("UploadPanel").Visibility=connected?Visibility.Visible:Visibility.Collapsed;
-        bool directUpload=On(cloud,"direct"), paused=On(cloud,"upload_paused");
-        Say("UploadMode",(paused?"Paused · ":"")+(directUpload?"Direct OneDrive media · Chats use folder sync":"Media copied through the local folder"));
-        B("ResumeUpload").Visibility=directUpload && paused?Visibility.Visible:Visibility.Collapsed;
-        B("StopUpload").Visibility=paused?Visibility.Collapsed:Visibility.Visible;
-        B("FolderUpload").Visibility=directUpload || paused?Visibility.Visible:Visibility.Collapsed;
-        B("DirectUpload").Content=directUpload?"Reconnect OneDrive":"Upload media directly to OneDrive";
+        pairedFolder=folderPath;
+        legacyDirect=On(cloud,"direct");
+        folderPaused=On(cloud,"upload_paused");
+        B("ResumeFolder").Visibility=connected && folderPaused && !legacyDirect?Visibility.Visible:Visibility.Collapsed;
         Say("Shared",connected?folderPath:"This PC only");
         lastTransfer=TransferText(Value(cloud,"last_transfer") as Row);
         Say("Scope","Outgoing selection   ·   "+Outgoing(reply));
         Say("ScopeDetail",On(filter,"needs_review")?"Review your privacy settings before connecting.":
             S(filter,"mode")=="all"?"All current and future chats, including available attachments.":"Only selected chats and name matches, including available attachments.");
         B("Share").Content=connected?"Change location":"Choose folder";
-        B("OpenReadable").Visibility=B("Unshare").Visibility=B("SyncNow").Visibility=B("OpenShared").Visibility=connected?Visibility.Visible:Visibility.Collapsed;
+        B("OpenReadable").Visibility=Visibility.Visible;
+        B("Unshare").Visibility=B("SyncNow").Visibility=B("OpenShared").Visibility=connected?Visibility.Visible:Visibility.Collapsed;
         FolderControls();
-        Say("ReadableHint",connected?"Open recent for the last 14 days or chats_index.csv for older messages.":"");
-        Say("ProviderInfo",connected?
+        Say("ReadableHint",connected?"Open recent for the last 14 days or chats_index.csv for older messages.":"Open the local archive for your saved privacy selection.");
+        Say("ProviderInfo",legacyDirect?"This profile uses direct OneDrive uploads. Run 2.0.10 to continue syncing. Your settings have been preserved.":
+            folderPaused?"Sync is paused. Check space in your folder before resuming.":connected?
             "One sync updates chats, media and readable files every five minutes, including in the tray. Anyone with folder access can read them. Check your sync app for upload completion.":
             "Choose an empty private folder or select an existing Vault folder from another PC. Use a shared location to sync across computers.");
         Say("LastSuccess",!connected?"":Value(cloud,"last_success_ts")==null?"No successful folder sync recorded yet.":
@@ -1302,6 +1308,10 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         bar.Visibility=Visibility.Collapsed;
         Say("FolderCounts","");
         Say("SyncInfo","");
+        if(legacyDirect || folderPaused){
+            Say("FolderStage","Folder sync paused");
+            return;
+        }
         if(!connected){
             Say("FolderStage","Your chats are saved locally");
             Say("FolderCounts","Choose a folder to combine histories across PCs. Your existing chats stay here.");
@@ -1420,6 +1430,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(complete)Say("LastSuccess","Last successful folder sync on this PC   ·   "+When(report,"synced_at"));
     }
     void ReviewPrivacy(){
+        tabs.SelectedIndex=3;
         var panel=Get<Expander>("PrivacyPanel");
         panel.IsExpanded=true;
         panel.UpdateLayout();
@@ -1491,136 +1502,18 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         var result=await Api("system/open-folder",new {target=target});
         if(!On(result,"opened"))Say("FolderWarning","Open this path in File Explorer  "+S(result,"path"));
     }
-    string uploadFolder="";
-    async Task UploadAction(string action){
-        try {
-            if(action!="pause"){
-                CheckScope();
-                if(action!="resume" && MessageBox.Show(Window,action=="direct"?
-                    "Sign in through rclone with the Microsoft account for this folder. Grant file access to upload selected originals directly. Chats and indexes still use folder sync. Enable Files On-Demand and turn off Always keep on this device. Continue?":
-                    "Copy new media into the local sync folder again? This can use substantial disk space.",
-                    "Media uploads",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-            }
-            Say("UploadInfo",action=="direct"?"Complete Microsoft sign-in in your browser. Checking the folder ID…":"Updating uploads…");
-            await Api("storage/upload",new {action=action,folder=uploadFolder,expected_filter=scope});
-            Say("UploadInfo",action=="pause"?"Pause requested. Current writes may finish.":"Ready. Vault will check existing originals before sending missing files.");
-            if(action!="pause")nextSync=DateTime.UtcNow;
-            await Archive(true);
-        } catch(Exception error){Say("UploadInfo",error.Message);}
-    }
-    string mergeReview="";
-    void ResetMerge(){
-        mergeReview="";
-        B("MergeTrial").Visibility=B("MergePublish").Visibility=Visibility.Collapsed;
-        Say("MergeSummary","Select two distinct folders and compare bundles. Preview may download bundles.");
-    }
-    void SetMergeFolder(string name){
-        var folder=Choose();
-        if(folder==null)return;
-        var list=Get<ComboBox>(name);
-        if(!list.Items.Contains(folder))list.Items.Add(folder);
-        list.SelectedItem=folder;
-    }
-    async Task MergeAction(string action){
-        var first=Get<ComboBox>("MergeFirst");
-        var second=Get<ComboBox>("MergeSecond");
-        string path=null;
-        if(action=="preview" && (first.SelectedItem==null || second.SelectedItem==null)){
-            Say("MergeSummary","Select both source folders first.");return;
-        }
-        if(action=="trial" || action=="publish" || action=="backup"){
-            path=Choose();
-            if(path==null)return;
-            if(!Confirm(action=="backup"?
-                "Save this PC’s private database, local originals and USB backups to "+path+"? Use an unsynced private disk with enough free space.":
-                action=="trial"?
-                "Is this private storage outside all cloud folders? Vault will download and verify both folders, copy this PC's database, local media and USB backups, then test the merge. The other PC's private profile must be backed up separately. Continue in "+path+"?":
-                "Anyone with access will receive both folders’ entire bundle histories and referenced media, regardless of current chat filters. Verify both PC backups and the trial first. Create a new shared Vault in this empty folder?\n"+path))return;
-        }
-        var panel=Get<StackPanel>("MergeSources");
-        panel.IsEnabled=false;
-        B("MergeBackup").IsEnabled=B("MergeFind").IsEnabled=B("MergePreview").IsEnabled=B("MergeTrial").IsEnabled=B("MergePublish").IsEnabled=false;
-        Say("MergeProgress","Checking folders…");
-        try{
-            var task=Api("merge",new {action=action,first=first.SelectedItem,second=second.SelectedItem,
-                path=path,review=mergeReview,confirm=path!=null});
-            while(await Task.WhenAny(task,Task.Delay(1200))!=task){
-                try{Say("MergeProgress",S(await Api("merge/progress"),"progress"));}catch(IOException){}
-            }
-            var result=await task;
-            ResetMerge();
-            if(action=="find"){
-                first.Items.Clear();second.Items.Clear();
-                foreach(var folder in Arr(result,"folders")){first.Items.Add(folder);second.Items.Add(folder);}
-                if(first.Items.Count>0)first.SelectedIndex=0;
-                if(second.Items.Count==2)second.SelectedIndex=1;
-                Say("MergeSummary",first.Items.Count+" found. Browse for any other Vault folder. Compare reads bundles only.");
-                return;
-            }
-            mergeReview=S(result,"review");
-            Say("MergeSummary",S(result,"summary"));
-            if(S(result,"next")=="trial")B("MergeTrial").Visibility=Visibility.Visible;
-            if(S(result,"next")=="publish")B("MergePublish").Visibility=Visibility.Visible;
-        }catch(Exception ex){
-            ResetMerge();
-            Say("MergeSummary",ex.Message+" Do not use incomplete copies. Neither source was switched.");
-        }finally{
-            Say("MergeProgress","");
-            panel.IsEnabled=true;
-            B("MergeBackup").IsEnabled=B("MergeFind").IsEnabled=B("MergePreview").IsEnabled=B("MergeTrial").IsEnabled=B("MergePublish").IsEnabled=true;
-        }
-    }
-    async Task ChangeDrive(bool clean){
-        string folder=clean?null:Choose();
-        string receipt=driveCleanup;
-        if(clean){
-            if(receipt=="" || driveOffline || !Confirm("Permanently remove the verified copies of your iPhone backups and media from this PC?\n\nVault will recheck both copies first. You will need the drive for media and future backups. Verify an independent recovery copy before continuing. This does not check OneDrive.\n\nKeep connected   "+Path.GetDirectoryName(drivePath)))return;
-        }else if(folder==null || !Confirm("Copy iPhone backups and original media into a new private folder on this drive?\n\n"+folder+"\n\nUse a dedicated, unsynced NTFS or exFAT drive. Keep it plugged in. After verification, Vault will use it for future backups and media. Existing copies will stay on this PC until you choose to free space."))return;
-        driveWorking=true;
-        Say("DriveResult","Keep Vault running and the drive connected.");
-        try{
-            var result=await Api("storage/external",new {action=clean?"cleanup":"copy",folder=folder,confirm=clean?(object)receipt:true});
-            Say("DriveResult",S(result,"summary"));
-            await UsbStatus();
-        }catch(Exception ex){Say("DriveResult",ex.Message);}
-        finally{driveWorking=false;}
-    }
     void BindArchive(){
-        Click("DriveChoose",()=>ChangeDrive(false));
-        Click("DriveClean",()=>ChangeDrive(true));
-        B("BrowseFirst").Click+=(s,e)=>SetMergeFolder("MergeFirst");
-        B("BrowseSecond").Click+=(s,e)=>SetMergeFolder("MergeSecond");
-        Get<ComboBox>("MergeFirst").SelectionChanged+=(s,e)=>ResetMerge();
-        Get<ComboBox>("MergeSecond").SelectionChanged+=(s,e)=>ResetMerge();
-        Click("MergeBackup",()=>MergeAction("backup"));
-        Click("MergeFind",()=>MergeAction("find"));
-        Click("MergePreview",()=>MergeAction("preview"));
-        Click("MergeTrial",()=>MergeAction("trial"));
-        Click("MergePublish",()=>MergeAction("publish"));
-        Click("DirectUpload",()=>UploadAction("direct"));
-        Click("StopUpload",()=>UploadAction("pause"));
-        Click("ResumeUpload",()=>UploadAction("resume"));
-        Click("FolderUpload",()=>UploadAction("folder"));
-        string reviewedFolder="";
-        Click("SpaceReview",async()=>{
-            Get<StackPanel>("SpaceGuide").Visibility=Visibility.Collapsed;
-            Flag("SpaceVerified").IsChecked=false;
-            reviewedFolder="";
-            Say("SpaceReport","Checking file sizes… Large libraries can take several minutes.");
-            try {
-                var result=await Api("storage/space",new {});
-                Say("SpaceReport",S(result,"summary"));
-                reviewedFolder=S(result,"eligible");
-                if(!String.IsNullOrEmpty(reviewedFolder)) Get<StackPanel>("SpaceGuide").Visibility=Visibility.Visible;
-            } catch(Exception error){Say("SpaceReport",error.Message);}
+        Click("ResumeFolder",async()=>{
+            CheckScope();
+            if(!Confirm("Resume copying selected chats and attachments to "+pairedFolder+"? Check available disk space before continuing."))return;
+            await Api("sync/resume",new {folder=pairedFolder,expected_filter=scope});
+            await Archive(true);
+            await AutoSync();
         });
-        Click("SpaceOpen",async()=>{
-            if(Flag("SpaceVerified").IsChecked!=true || String.IsNullOrEmpty(reviewedFolder)){
-                MessageBox.Show(Window,"Verify the media online first and check the confirmation box.","OneDrive");
-                return;
-            }
-            Flag("SpaceVerified").IsChecked=false;
-            await Api("storage/space",new {verified=reviewedFolder});
+        Click("SpaceReview",async()=>{
+            Say("SpaceReport","Checking sizes… Large libraries can take several minutes.");
+            try{Say("SpaceReport",S(await Api("storage/space",new {}),"summary"));}
+            catch(Exception error){Say("SpaceReport",error.Message);}
         });
         Click("SaveReader",async()=>{
             try {
@@ -1641,7 +1534,12 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Click("OpenReadable",async()=>{
             CheckScope();
             Say("FolderWarning","");
-            try{await OpenStorageFolder("readable_chats");}
+            try{
+                if(pairedFolder==""){
+                    await Api("ai-archive/rebuild",new {expected_filter=scope,full_rebuild=false});
+                    await OpenStorageFolder("ai_archive");
+                }else await OpenStorageFolder("readable_chats");
+            }
             catch(Exception ex){Say("FolderWarning",ex.Message);}
         });
         Click("OpenShared",()=>OpenStorageFolder("cloud_sync_dir"));
@@ -1699,6 +1597,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             await Archive();
             Say("FolderWarning","");
             nextSync=DateTime.UtcNow;
+            tabs.SelectedIndex=2;
             Get<TextBlock>("Mode").BringIntoView();
             Say("Status","Privacy settings saved. "+S(result,"sync_ai_warning"));
         });
