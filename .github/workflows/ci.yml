@@ -173,7 +173,7 @@ jobs:
           retention-days: 30
 
   attach-draft:
-    if: github.ref == 'refs/heads/beta/2.0' && github.event.head_commit.message == 'Package WhatsApp Vault 2.0.8 for Windows'
+    if: github.ref == 'refs/heads/beta/2.0' && github.event.head_commit.message == 'Package WhatsApp Vault 2.0.9 for Windows'
     needs: [test, native-beta, build-windows-bundle]
     permissions:
       contents: write
@@ -181,13 +181,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: WhatsAppVault-Windows-v2.0.8
+          name: WhatsAppVault-Windows-v2.0.9
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -eu
-          gh api repos/$GH_REPO/releases/501775703 | jq -e '.draft and .tag_name=="v2.0.8" and (.assets | length)==0'
+          gh api repos/$GH_REPO/releases/501821534 | jq -e '.draft and .tag_name=="v2.0.9" and (.assets | length)==0'
           unzip -tq WhatsAppVault-Windows-Portable.zip
-          sha256sum WhatsApp-Vault-Setup-2.0.8.exe WhatsAppVault-Windows-Portable.zip
-          gh release upload v2.0.8 WhatsApp-Vault-Setup-2.0.8.exe WhatsAppVault-Windows-Portable.zip
+          sha256sum WhatsApp-Vault-Setup-2.0.9.exe WhatsAppVault-Windows-Portable.zip
+          gh release upload v2.0.9 WhatsApp-Vault-Setup-2.0.9.exe WhatsAppVault-Windows-Portable.zip

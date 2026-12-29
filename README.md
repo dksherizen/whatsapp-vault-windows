@@ -1,6 +1,6 @@
 # WhatsApp Vault 2.0 for Windows
 
-[2.0.8 installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.8/WhatsApp-Vault-Setup-2.0.8.exe) · [2.0.8 portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.8/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
+[2.0.9 installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.9/WhatsApp-Vault-Setup-2.0.9.exe) · [2.0.9 portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.9/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
 
 Search iPhone WhatsApp history, preserve original attachments and keep PCs in sync through a private folder. Version 2.0 installs alongside 1.x and reuses the 2.0 preview profile.
 
