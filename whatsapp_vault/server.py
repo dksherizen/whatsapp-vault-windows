@@ -235,6 +235,8 @@ class VaultApp:
                 return {"state": "busy"}
             if self.db.get_sync_filter()["needs_review"]:
                 return {"state": "review"}
+            if self.db.get_setting("upload_paused") == "1":
+                return {"state": "paused"}
             report = self.sync_folder(Path(folder), refresh_ai_archive=False)
             pending = report.bundles_pending or report.messages_deferred or report.ai_cleanup_pending
             state = "pending" if pending else "checked"
@@ -1199,6 +1201,40 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                         app.saved_import = None
                     self._send_json({"report": report.to_dict(), "hooks": hooks, "sync_filter": app.db.get_sync_filter()})
                     return
+
+            if path == "/api/storage/upload":
+                from .onedrive import connect
+                body = self._read_json_body()
+                action = body.get("action")
+                if action == "pause":
+                    app.db.set_setting("upload_paused", "1")
+                elif action in ("direct", "folder", "resume"):
+                    if not app.sync_lock.acquire(blocking=False):
+                        raise RuntimeError("Wait for the current sync to stop, then try again.")
+                    try:
+                        app.usb_manager._check_idle()
+                        self._check_expected_filter(body, required=True, allow_empty=True)
+                        if not body.get("folder") or app.db.get_setting("sync_folder") != body["folder"]:
+                            raise ValueError("Location changed. Reload Storage.")
+                        if action == "direct":
+                            app.db.set_setting("upload_paused", "0")
+                            try:
+                                connect(app.db)
+                            except Exception:
+                                app.db.set_setting("upload_paused", "1")
+                                raise
+                        elif action == "folder":
+                            app.db.set_settings({"direct_id": "", "folder_copy_confirmed": "1", "upload_paused": "0"})
+                        elif app.db.get_setting("direct_id"):
+                            app.db.set_setting("upload_paused", "0")
+                        else:
+                            raise ValueError("Choose direct upload or folder copies.")
+                    finally:
+                        app.sync_lock.release()
+                else:
+                    raise ValueError("Unknown upload action.")
+                self._send_json({"ok": True})
+                return
 
             if path == "/api/storage/space":
                 from .storage_space import review, check_cleanup, destination

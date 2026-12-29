@@ -4,7 +4,7 @@ Unicode True
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "2.0.7"
+  !define APP_VERSION "2.0.8"
 !endif
 
 !ifndef BUNDLE_DIR
@@ -136,6 +136,8 @@ Section "Uninstall"
   Delete "$INSTDIR\BETA.md"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\requirements.txt"
+  Delete "$INSTDIR\rclone.exe"
+  Delete "$INSTDIR\rclone-README.txt"
   Delete "$INSTDIR\version.txt"
   Delete "$INSTDIR\Uninstall.exe"
   ; Non-recursive RMDir removes $INSTDIR only if empty

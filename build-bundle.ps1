@@ -117,6 +117,19 @@ Copy-Item -Path (Join-Path $Root "requirements.txt") -Destination (Join-Path $Bu
 Copy-Item -LiteralPath (Join-Path $Root "BETA.md") -Destination (Join-Path $BundleDir "BETA.md")
 Copy-Item -LiteralPath (Join-Path $Root "BETA.md") -Destination (Join-Path $BundleDir "QUICK-START.txt")
 
+# Pinned standalone OneDrive client and its upstream license.
+$RcloneName = "rclone-v1.76.1-windows-amd64"
+$RcloneZip = Join-Path $CacheDir "$RcloneName.zip"
+if (!(Test-Path $RcloneZip)) {
+    Invoke-WebRequest -UseBasicParsing "https://github.com/rclone/rclone/releases/download/v1.76.1/$RcloneName.zip" -OutFile $RcloneZip
+}
+if ((Get-FileHash $RcloneZip -Algorithm SHA256).Hash -ne "dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8") {
+    throw "Unexpected rclone download digest"
+}
+Expand-Archive -LiteralPath $RcloneZip -DestinationPath $CacheDir -Force
+Copy-Item "$CacheDir\$RcloneName\rclone.exe" $BundleDir
+Copy-Item "$CacheDir\$RcloneName\README.txt" "$BundleDir\rclone-README.txt"
+
 # 7. Smoke-test the bundled Python + app + pymobiledevice3
 Write-Host "Running portable bundle smoke test ..."
 Push-Location $BundleDir

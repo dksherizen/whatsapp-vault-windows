@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.7"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.8"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0</TextBlock>
   </DockPanel>
@@ -190,6 +190,16 @@
         </StackPanel>
        </Border>
        <TextBlock Name="ProviderInfo" TextWrapping="Wrap" Margin="0,5,0,2"/>
+       <StackPanel Name="UploadPanel" Visibility="Collapsed" Margin="0,8,0,6">
+        <TextBlock Name="UploadMode" TextWrapping="Wrap" FontWeight="SemiBold"/>
+        <WrapPanel>
+         <Button Name="DirectUpload" Content="Upload media directly to OneDrive"/>
+         <Button Name="StopUpload" Content="Pause uploads"/>
+         <Button Name="ResumeUpload" Content="Resume direct upload"/>
+         <Button Name="FolderUpload" Content="Use folder copies"/>
+        </WrapPanel>
+        <TextBlock Name="UploadInfo" TextWrapping="Wrap"/>
+       </StackPanel>
        <TextBlock Name="FolderWarning" Foreground="#94450E" TextWrapping="Wrap" FontWeight="SemiBold"/>
        <WrapPanel Margin="0,6,0,0">
         <Button Name="ReviewScope" Content="Privacy settings"/>

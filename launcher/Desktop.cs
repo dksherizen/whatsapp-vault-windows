@@ -242,6 +242,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             string state=S(response,"state");
             if(state=="local"){ SyncLabel(""); return; }
             if(state=="busy"){ SyncLabel("Vault busy · Will retry"); return; }
+            if(state=="paused"){ SyncLabel("Uploads paused · See Storage"); return; }
             if(state=="review"){ SyncLabel("Auto sync paused · Review privacy"); Say("FolderWarning","Review and save your privacy settings to resume syncing."); return; }
             var report=(Row)response["report"];
             bool conflicts=Convert.ToInt32(response["conflicts"])>0;
@@ -1245,6 +1246,14 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Say("LocalCounts",String.Format("{0:N0} chats   ·   {1:N0} messages   ·   {2:N0} originals",
             cloud["local_chats"],cloud["local_messages"],cloud["local_originals"]));
         Say("Mode",connected?(On(cloud,"reachable")?"Saved to":"Folder offline"):"Where should Vault save your chats?");
+        uploadFolder=folderPath;
+        Get<StackPanel>("UploadPanel").Visibility=connected?Visibility.Visible:Visibility.Collapsed;
+        bool directUpload=On(cloud,"direct"), paused=On(cloud,"upload_paused");
+        Say("UploadMode",(paused?"Paused · ":"")+(directUpload?"Direct OneDrive media · Chats use folder sync":"Media copied through the local folder"));
+        B("ResumeUpload").Visibility=directUpload && paused?Visibility.Visible:Visibility.Collapsed;
+        B("StopUpload").Visibility=paused?Visibility.Collapsed:Visibility.Visible;
+        B("FolderUpload").Visibility=directUpload || paused?Visibility.Visible:Visibility.Collapsed;
+        B("DirectUpload").Content=directUpload?"Reconnect OneDrive":"Upload media directly to OneDrive";
         Say("Shared",connected?folderPath:"This PC only");
         lastTransfer=TransferText(Value(cloud,"last_transfer") as Row);
         Say("Scope","Outgoing selection   ·   "+Outgoing(reply));
@@ -1453,7 +1462,28 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         var result=await Api("system/open-folder",new {target=target});
         if(!On(result,"opened"))Say("FolderWarning","Open this path in File Explorer  "+S(result,"path"));
     }
+    string uploadFolder="";
+    async Task UploadAction(string action){
+        try {
+            if(action!="pause"){
+                CheckScope();
+                if(action!="resume" && MessageBox.Show(Window,action=="direct"?
+                    "Sign in through rclone with the Microsoft account for this folder. Grant file access to upload selected originals directly. Chats and indexes still use folder sync. Enable Files On-Demand and turn off Always keep on this device. Continue?":
+                    "Copy new media into the local sync folder again? This can use substantial disk space.",
+                    "Media uploads",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            }
+            Say("UploadInfo",action=="direct"?"Complete Microsoft sign-in in your browser. Checking the folder ID…":"Updating uploads…");
+            await Api("storage/upload",new {action=action,folder=uploadFolder,expected_filter=scope});
+            Say("UploadInfo",action=="pause"?"Pause requested. Current writes may finish.":"Ready. Vault will check existing originals before sending missing files.");
+            if(action!="pause")nextSync=DateTime.UtcNow;
+            await Archive(true);
+        } catch(Exception error){Say("UploadInfo",error.Message);}
+    }
     void BindArchive(){
+        Click("DirectUpload",()=>UploadAction("direct"));
+        Click("StopUpload",()=>UploadAction("pause"));
+        Click("ResumeUpload",()=>UploadAction("resume"));
+        Click("FolderUpload",()=>UploadAction("folder"));
         string reviewedFolder="";
         Click("SpaceReview",async()=>{
             Get<StackPanel>("SpaceGuide").Visibility=Visibility.Collapsed;

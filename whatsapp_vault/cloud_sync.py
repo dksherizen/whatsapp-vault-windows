@@ -254,7 +254,7 @@ def connect_beta(db: VaultDB, folder: str, *, reviewed=None) -> None:
     """An explicit reviewed save can switch directly without disconnecting first."""
     previous = db.get_setting("sync_folder")
     if not folder:
-        db.set_settings({"sync_folder": "", "sync_v2_id": "", "last_cloud_sync_ts": "",
+        db.set_settings({"direct_id": "", "upload_paused": "", "folder_copy_confirmed": "", "sync_folder": "", "sync_v2_id": "", "last_cloud_sync_ts": "",
                          "folder_last_success": "", "folder_last_report": "", "folder_last_transfer": "",
                          "readable_id": ""})
         return
@@ -280,7 +280,7 @@ def connect_beta(db: VaultDB, folder: str, *, reviewed=None) -> None:
     if reviewed is not None and (changed or not db.get_setting("readable_id")):
         settings.update(readable_id=uuid.uuid4().hex, readable_pending="1")
     if changed:
-        settings.update(last_cloud_sync_ts="", folder_last_success="", folder_last_report="", folder_last_transfer="")
+        settings.update(direct_id="", upload_paused="", folder_copy_confirmed="", last_cloud_sync_ts="", folder_last_success="", folder_last_report="", folder_last_transfer="")
         db.save_sync_destination(settings)
     else:
         db.set_settings(settings)
@@ -338,6 +338,8 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
     Strictly enforces Work-Chats-Only allowlist: when sync_filter_mode == 'selected',
     unselected/personal chats and their media NEVER leave this PC.
     """
+    from .onedrive import check_running, upload
+    check_running(db)
     bundles_dir, remote_media_dir = ensure_sync_layout(validate_sync_folder(db, sync_folder))
     machine_id = db.get_setting("machine_id", "pc")
     allowed_ids = db.get_effective_sync_chat_ids()
@@ -350,7 +352,19 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
     ready_shas = set()
     exhausted_locks = set()
     parallel = bool(db.get_setting("sync_v2_id")) and len(payload["media"]) >= 32
+    direct = bool(db.get_setting("direct_id"))
+    if direct:
+        ready_shas = upload(db, payload["media"], progress)
+        media_copied = len(ready_shas)
+    elif (_WINDOWS and not db.get_setting("folder_copy_confirmed") and payload["media"]
+          and sum(m["size_bytes"] for m in payload["media"]) + 5 * 2**30 > shutil.disk_usage(remote_media_dir).free):
+        from .storage_space import in_onedrive
+        if in_onedrive(remote_media_dir):
+            db.set_setting("upload_paused", "1")
+            raise RuntimeError("Low space. Media uploads paused. Choose direct OneDrive upload in Storage.")
+
     def copy_one(media):
+        check_running(db)
         sha, rel = media["sha256"], media["rel_path"]
         try:
             src = _media_path(db.media_store.root, sha, rel)
@@ -371,7 +385,9 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
                 ready_shas.add(sha)
                 media_copied += int(copied)
 
-    if parallel:
+    if direct:
+        check_running(db)
+    elif parallel:
         with ThreadPoolExecutor(max_workers=6) as workers:
             def batches():
                 for start in range(0, len(payload["media"]), 128):
@@ -381,7 +397,7 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
         collect(map(copy_one, payload["media"]), len(payload["media"]))
     # Other PCs can race even a small sequential batch. Revalidate deferred
     # paths and hashes once before leaving them queued for the next pass.
-    if db.get_setting("sync_v2_id") and len(ready_shas) + len(exhausted_locks) < len(payload["media"]):
+    if not direct and db.get_setting("sync_v2_id") and len(ready_shas) + len(exhausted_locks) < len(payload["media"]):
         time.sleep(.05)
         retry = [m for m in payload["media"]
                  if m["sha256"] not in ready_shas and m["sha256"] not in exhausted_locks]
@@ -940,6 +956,8 @@ def get_cloud_sync_status(db: VaultDB) -> dict[str, Any]:
 
     return {
         "conflicts": db.sync_conflict_count(),
+        "direct": bool(db.get_setting("direct_id")),
+        "upload_paused": db.get_setting("upload_paused") == "1",
         "configured": configured,
         "readable": bool(db.get_setting("readable_id")),
         "readable_pending": bool(db.get_setting("sync_v2_id")) and (

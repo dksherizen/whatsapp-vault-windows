@@ -1,10 +1,21 @@
 # WhatsApp Vault 2.0 for Windows
 
-[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.7/WhatsApp-Vault-Setup-2.0.7.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.7/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
+[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.8/WhatsApp-Vault-Setup-2.0.8.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.8/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
 
 Search iPhone WhatsApp history, preserve original attachments and keep PCs in sync through a private folder. Version 2.0 installs alongside 1.x and reuses the 2.0 preview profile.
 
-Version 2.0.7 plays saved Opus voice notes in Chats and shows USB backup size, locations and available disk space on Backup. Follow iPhone, import and folder progress across all tabs. See the [progress and offline backup guide](BETA.md#follow-a-backup-from-any-tab).
+Version 2.0.8 plays saved Opus voice notes in Chats and shows USB backup size, locations and available disk space on Backup. Follow iPhone, import and folder progress across all tabs. See the [progress and offline backup guide](BETA.md#follow-a-backup-from-any-tab).
+
+## Direct OneDrive media uploads in 2.0.8
+
+After a completed USB transfer, keep the saved backup and local vault. If the import finished, skip the phone and go straight to Storage. Otherwise use **Backup → Find local Vault backups → Import all without USB** with the saved media backup. Leave room for the local import.
+
+1. Use the existing paired OneDrive folder. Turn on Files On-Demand and turn off **Always keep on this device** for the shared media folder. Wait for OneDrive to upload the Vault marker. Check cloud quota.
+2. In Storage, pause uploads if active. Choose **Upload media directly to OneDrive**. Sign in to Microsoft through bundled rclone with the account that owns the folder. The app requests Files.ReadWrite and offline access. A work account may require administrator consent. The encrypted rclone configuration uses a key protected by Windows for this user.
+3. Vault compares the remote folder identity and checks selected originals, including previously queued ones. Matching uploads are reused. Conflicts stop the pass. After a pause, resume to recheck completed files. A partially uploaded file may restart. OneDrive desktop still handles incoming changes, bundles and readable chats. Keep it running.
+4. Use **Pause uploads** to stop sending new media. Existing writes may finish. **Use folder copies** returns to the local copy method. Revoke rclone access separately through Microsoft account settings.
+
+The Windows distribution includes [rclone](https://rclone.org/) 1.76.1. Source builds need the pinned executable next to version.txt for this feature.
 
 ## Disk space and OneDrive
 

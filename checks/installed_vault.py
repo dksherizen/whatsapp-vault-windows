@@ -26,6 +26,21 @@ def main():
     for asset in ("index.html", "app.js", "styles.css", "icon.svg"):
         assert (package / "web" / asset).is_file()
 
+    from whatsapp_vault.onedrive import Client
+    from whatsapp_vault.db import VaultDB
+    with TemporaryDirectory() as temp, closing(VaultDB(Path(temp) / "vault.db")) as test_db:
+        client = Client(test_db, setup=True)
+        client.call("config", "create", "vault", "local")
+        assert b"[vault]" not in client.config.read_bytes()
+        assert b"vault:" in Client(test_db).call("listremotes")
+        source = Path(temp) / "source"
+        source.mkdir()
+        (source / "test.txt").write_bytes(b"sample")
+        target = Path(temp) / "destination"
+        client.call("copy", str(source), str(target), "--files-from-raw", "-", "--checksum",
+                    "--immutable", "--no-update-modtime", data=b"test.txt\n")
+        assert (target / "test.txt").read_bytes() == b"sample"
+
     from whatsapp_vault.voice_preview import voice_wav
     import av
     assert callable(voice_wav) and av.Codec("opus", "r").is_decoder

@@ -1232,6 +1232,17 @@ class VaultDB:
                 )
             yield conn
 
+    def selected_originals(self):
+        """Include previously queued folder copies when switching to direct uploads."""
+        with self._archive_reader(self.get_effective_sync_chat_ids()) as conn:
+            return [dict(row) for row in conn.execute("""
+                SELECT sha256, rel_path FROM media WHERE sha256 IN (
+                    SELECT m.media_sha256 FROM messages m
+                    JOIN selected_chats sc ON sc.id = m.chat_id
+                    WHERE m.media_sha256 IS NOT NULL
+                )
+            """)]
+
     def archive_media_size(self, chat_ids: Iterable[int]) -> dict[str, int]:
         """Estimate unique originals from metadata without opening attachments."""
         with self._archive_reader(chat_ids) as conn:

@@ -1,8 +1,19 @@
-# WhatsApp Vault 2.0.7 for Windows
+# WhatsApp Vault 2.0.8 for Windows
 
 For a source checkout, install Python 3.12 and the packages in requirements.txt, then run start-windows.bat. For a portable build, extract the whole ZIP to a fresh local folder. Start WhatsAppVault.exe. The python and whatsapp_vault directories must remain alongside the program. The installer adds a separate WhatsApp Vault 2.0 shortcut. This build has no in-app release checks or installation options.
 
 The separate local profile lives under %LOCALAPPDATA%\WhatsAppVault-Beta2. An empty list on first launch is expected. There is no automatic import of the installed vault. Closing hides the window. Use Quit Vault 2.0 in the tray to exit.
+
+## Direct OneDrive media uploads in 2.0.8
+
+After a completed USB transfer, keep the saved backup and local vault. If the import finished, skip the phone and go straight to Storage. Otherwise use **Backup → Find local Vault backups → Import all without USB** with the saved media backup. Leave room for the local import.
+
+1. Use the existing paired OneDrive folder. Turn on Files On-Demand and turn off **Always keep on this device** for the shared media folder. Wait for OneDrive to upload the Vault marker. Check cloud quota.
+2. In Storage, pause uploads if active. Choose **Upload media directly to OneDrive**. Sign in to Microsoft through bundled rclone with the account that owns the folder. The app requests Files.ReadWrite and offline access. A work account may require administrator consent. The encrypted rclone configuration uses a key protected by Windows for this user.
+3. Vault compares the remote folder identity and checks selected originals, including previously queued ones. Matching uploads are reused. Conflicts stop the pass. After a pause, resume to recheck completed files. A partially uploaded file may restart. OneDrive desktop still handles incoming changes, bundles and readable chats. Keep it running.
+4. Use **Pause uploads** to stop sending new media. Existing writes may finish. **Use folder copies** returns to the local copy method. Revoke rclone access separately through Microsoft account settings.
+
+The Windows distribution includes [rclone](https://rclone.org/) 1.76.1. Source builds need the pinned executable next to version.txt for this feature.
 
 ## Disk space and OneDrive
 
