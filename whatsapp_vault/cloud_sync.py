@@ -228,6 +228,8 @@ def inspect_destination(db: VaultDB, folder: str) -> dict[str, str]:
     root = Path(folder).expanduser()
     if not root.is_absolute() or not root.is_dir() or root.resolve() != root:
         raise ValueError("Choose a connected, existing folder.")
+    if any((ancestor / ".vault-private-recovery").exists() for ancestor in (root, *root.parents)):
+        raise ValueError("Do not pair a private recovery or trial folder.")
     previous = db.get_setting("sync_folder")
     current = db.get_setting("sync_v2_id")
     if previous and Path(previous) == root and current:

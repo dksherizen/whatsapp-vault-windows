@@ -1479,7 +1479,78 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             await Archive(true);
         } catch(Exception error){Say("UploadInfo",error.Message);}
     }
+    string mergeReview="";
+    void ResetMerge(){
+        mergeReview="";
+        B("MergeTrial").Visibility=B("MergePublish").Visibility=Visibility.Collapsed;
+        Say("MergeSummary","Select two distinct folders and compare bundles. Preview may download bundles.");
+    }
+    void SetMergeFolder(string name){
+        var folder=Choose();
+        if(folder==null)return;
+        var list=Get<ComboBox>(name);
+        if(!list.Items.Contains(folder))list.Items.Add(folder);
+        list.SelectedItem=folder;
+    }
+    async Task MergeAction(string action){
+        var first=Get<ComboBox>("MergeFirst");
+        var second=Get<ComboBox>("MergeSecond");
+        string path=null;
+        if(action=="preview" && (first.SelectedItem==null || second.SelectedItem==null)){
+            Say("MergeSummary","Select both source folders first.");return;
+        }
+        if(action=="trial" || action=="publish" || action=="backup"){
+            path=Choose();
+            if(path==null)return;
+            if(!Confirm(action=="backup"?
+                "Save this PC’s private database, local originals and USB backups to "+path+"? Use an unsynced private disk with enough free space.":
+                action=="trial"?
+                "Is this private storage outside all cloud folders? Vault will download and verify both folders, copy this PC's database, local media and USB backups, then test the merge. The other PC's private profile must be backed up separately. Continue in "+path+"?":
+                "Anyone with access will receive both folders’ entire bundle histories and referenced media, regardless of current chat filters. Verify both PC backups and the trial first. Create a new shared Vault in this empty folder?\n"+path))return;
+        }
+        var panel=Get<StackPanel>("MergeSources");
+        panel.IsEnabled=false;
+        B("MergeBackup").IsEnabled=B("MergeFind").IsEnabled=B("MergePreview").IsEnabled=B("MergeTrial").IsEnabled=B("MergePublish").IsEnabled=false;
+        Say("MergeProgress","Checking folders…");
+        try{
+            var task=Api("merge",new {action=action,first=first.SelectedItem,second=second.SelectedItem,
+                path=path,review=mergeReview,confirm=path!=null});
+            while(await Task.WhenAny(task,Task.Delay(1200))!=task){
+                try{Say("MergeProgress",S(await Api("merge/progress"),"progress"));}catch(IOException){}
+            }
+            var result=await task;
+            ResetMerge();
+            if(action=="find"){
+                first.Items.Clear();second.Items.Clear();
+                foreach(var folder in Arr(result,"folders")){first.Items.Add(folder);second.Items.Add(folder);}
+                if(first.Items.Count>0)first.SelectedIndex=0;
+                if(second.Items.Count==2)second.SelectedIndex=1;
+                Say("MergeSummary",first.Items.Count+" found. Browse for any other Vault folder. Compare reads bundles only.");
+                return;
+            }
+            mergeReview=S(result,"review");
+            Say("MergeSummary",S(result,"summary"));
+            if(S(result,"next")=="trial")B("MergeTrial").Visibility=Visibility.Visible;
+            if(S(result,"next")=="publish")B("MergePublish").Visibility=Visibility.Visible;
+        }catch(Exception ex){
+            ResetMerge();
+            Say("MergeSummary",ex.Message+" Do not use incomplete copies. Neither source was switched.");
+        }finally{
+            Say("MergeProgress","");
+            panel.IsEnabled=true;
+            B("MergeBackup").IsEnabled=B("MergeFind").IsEnabled=B("MergePreview").IsEnabled=B("MergeTrial").IsEnabled=B("MergePublish").IsEnabled=true;
+        }
+    }
     void BindArchive(){
+        B("BrowseFirst").Click+=(s,e)=>SetMergeFolder("MergeFirst");
+        B("BrowseSecond").Click+=(s,e)=>SetMergeFolder("MergeSecond");
+        Get<ComboBox>("MergeFirst").SelectionChanged+=(s,e)=>ResetMerge();
+        Get<ComboBox>("MergeSecond").SelectionChanged+=(s,e)=>ResetMerge();
+        Click("MergeBackup",()=>MergeAction("backup"));
+        Click("MergeFind",()=>MergeAction("find"));
+        Click("MergePreview",()=>MergeAction("preview"));
+        Click("MergeTrial",()=>MergeAction("trial"));
+        Click("MergePublish",()=>MergeAction("publish"));
         Click("DirectUpload",()=>UploadAction("direct"));
         Click("StopUpload",()=>UploadAction("pause"));
         Click("ResumeUpload",()=>UploadAction("resume"));

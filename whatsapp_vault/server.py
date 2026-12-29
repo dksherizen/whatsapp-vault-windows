@@ -97,6 +97,8 @@ class VaultApp:
         self.media_store = MediaStore(self.config.media_dir)
         self.db = VaultDB(self.config.db_path, media_store=self.media_store)
         self.token = token or secrets.token_urlsafe(24)
+        from .vault_merge import MergeSession
+        self.merge = MergeSession()
         self.space_scan = threading.Lock()
         self.sync_lock = threading.RLock()
         # Immutable snapshots let the desktop poll even during a bulk SQLite write.
@@ -813,6 +815,9 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/sync/conflicts":
                 self._send_json({"conflicts": self.server.app.db.conflict_samples()})
                 return
+            if path == "/api/merge/progress":
+                self._send_json({"progress": self.server.app.merge.progress})
+                return
             if path == "/api/sync/status":
                 app = self.server.app
                 self._send_json({
@@ -1201,6 +1206,21 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                         app.saved_import = None
                     self._send_json({"report": report.to_dict(), "hooks": hooks, "sync_filter": app.db.get_sync_filter()})
                     return
+
+            if path == "/api/merge" and app.desktop_attached:
+                body = self._read_json_body()
+                if not app.sync_lock.acquire(blocking=False):
+                    raise RuntimeError("Wait for the current sync or merge to finish.")
+                try:
+                    worker = app.enrich_manager.worker
+                    if worker and worker.is_alive():
+                        raise RuntimeError("Wait for media processing to finish.")
+                    with app.usb_manager.previous_import_session():
+                        result = app.merge.run(app.db, body)
+                finally:
+                    app.sync_lock.release()
+                self._send_json(result)
+                return
 
             if path == "/api/storage/upload":
                 from .onedrive import connect

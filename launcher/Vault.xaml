@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.8"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.9"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0</TextBlock>
   </DockPanel>
@@ -221,6 +221,34 @@
        <TextBlock Margin="10,0,10,10" TextWrapping="Wrap" Text="Right-click only media → Free up space. Never use Delete. If Files On-Demand is unavailable, stop. Check disk space again afterward."/>
       </StackPanel>
      </StackPanel>
+     <Expander Header="Merge existing vaults" Margin="0,10,0,0" Padding="10">
+      <StackPanel>
+       <TextBlock TextWrapping="Wrap" Text="Combine two shared folders into a new one. Keep both originals. Let Drive finish and quit Vault on the other PC first."/>
+       <WrapPanel>
+        <Button Name="MergeFind" Content="Find vaults"/>
+        <Button Name="MergeBackup" Content="Back up this PC separately"/>
+       </WrapPanel>
+       <StackPanel Name="MergeSources">
+        <DockPanel>
+         <Button DockPanel.Dock="Right" Name="BrowseFirst" Content="Browse…"/>
+         <TextBlock Text="First" Width="75" VerticalAlignment="Center"/>
+         <ComboBox Name="MergeFirst" VerticalAlignment="Center"/>
+        </DockPanel>
+        <DockPanel>
+         <Button DockPanel.Dock="Right" Name="BrowseSecond" Content="Browse…"/>
+         <TextBlock Text="Second" Width="75" VerticalAlignment="Center"/>
+         <ComboBox Name="MergeSecond" VerticalAlignment="Center"/>
+        </DockPanel>
+       </StackPanel>
+       <WrapPanel>
+        <Button Name="MergePreview" Content="Compare bundles"/>
+        <Button Name="MergeTrial" Content="Create private recovery and trial" Visibility="Collapsed"/>
+        <Button Name="MergePublish" Content="Save to a new shared folder" Visibility="Collapsed"/>
+       </WrapPanel>
+       <TextBlock Name="MergeSummary" TextWrapping="Wrap" Margin="4,6" Text="Preview reads message bundles and can download them. No originals are opened during comparison."/>
+       <TextBlock Name="MergeProgress" TextWrapping="Wrap" FontWeight="SemiBold"/>
+      </StackPanel>
+     </Expander>
      <Expander Header="Advanced   ·   Working copy and sync settings" Padding="10" Margin="0,12,0,0">
       <StackPanel>
      <Border Background="White" BorderBrush="#DCE9E6" BorderThickness="1" CornerRadius="10" Padding="16" Margin="0,8,0,12">

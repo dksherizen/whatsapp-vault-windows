@@ -1,10 +1,20 @@
 # WhatsApp Vault 2.0 for Windows
 
-[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.8/WhatsApp-Vault-Setup-2.0.8.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.8/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
+[2.0.8 installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.8/WhatsApp-Vault-Setup-2.0.8.exe) · [2.0.8 portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.8/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
 
 Search iPhone WhatsApp history, preserve original attachments and keep PCs in sync through a private folder. Version 2.0 installs alongside 1.x and reuses the 2.0 preview profile.
 
 Version 2.0.8 plays saved Opus voice notes in Chats and shows USB backup size, locations and available disk space on Backup. Follow iPhone, import and folder progress across all tabs. See the [progress and offline backup guide](BETA.md#follow-a-backup-from-any-tab).
+
+## Merge existing vaults in 2.0.9
+
+**Storage → Merge existing vaults** combines two shared 2.0 histories in a new folder. Keep both originals. Nothing here changes the paired location. Ordinary background sync still runs outside the merge operation. Let your provider finish first, quit Vault on the other PC and avoid importing during this process.
+
+1. On the other PC first, use **Back up this PC separately**. Choose private, unsynced storage, preferably a different disk. This saves a consistent local database, local media and USB staging files. Keep passwords and device credentials separately. Test recovery before switching.
+2. On the PC performing the merge, use **Find vaults** or browse for the two folders containing Vault2-beta.id. **Compare bundles** can download compressed bundles. It uses Vault chat and message IDs, checks content differences and counts local keys outside the union. It does not identify phone aliases or read attachment bytes. Missing IDs and conflicting text, direction, type, captions or populated media hashes block the trial.
+3. **Create private recovery and trial** reads the full contents of both folders and takes this PC's recovery copy. Use a private unsynced disk with room for multiple copies. Review the new recovery directory, its recovery-sha256.json manifest and Trial/Chats. The trial verifies file copies, checks referenced media, replays the bundles, checks message keys and links, builds a readable archive and checks a second pass. Original bundles retain differing versions. The displayed reply or time can depend on import order. Stop if differences are unexpected.
+4. Only after verifying both backups and approving the history for everyone with access, choose **Save to a new shared folder**. Select a new, empty, private location outside both source folders. This shares both complete bundle histories and referenced media, including earlier versions and previously shared content outside today's outgoing filters. Local-only messages, USB files and private trial pages stay out. Review steps expire after an hour. If interrupted, keep incomplete copies separate and retry with an empty destination.
+5. Check cloud delivery independently. To adopt the result, use **Change location** on one PC at a time. Each PC will resend eligible local history and generate its own readable archive. Review privacy scope before connecting. Check conflict reports, media, counts, pending items and a second sync on both PCs. Leave the original folders and recovery copies intact. Changing folders does not undo imports. If something unexpected appears, quit Vault on both PCs before planning recovery.
 
 ## Direct OneDrive media uploads in 2.0.8
 

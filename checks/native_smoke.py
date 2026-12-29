@@ -66,6 +66,7 @@ def main():
             return ImportReport(source="ios_usb", messages_added=1)
 
         app.auto_sync = deliver_after_launch
+        app.desktop_attached = True
         server = VaultHTTPServer(app)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

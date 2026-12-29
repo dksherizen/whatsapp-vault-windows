@@ -67,7 +67,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.8')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.9')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 Wait-View {$win.FindName('Stage').Text.Contains('100%') -and $win.FindName('ReadyPanel').IsVisible}
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedItem.Tag.udid -eq 'SAMPLE'}
@@ -85,6 +85,8 @@ Wait-View {$win.FindName('LastSuccess').Text.StartsWith('Last successful folder 
 $type.GetMethod("CheckScope",$flags).Invoke($app,@())
 Wait-View {$win.FindName('Coverage').Text.Contains('320 messages') -and $win.WindowState -eq 'Maximized'}
 Wait-View {$win.FindName('DirectUpload').IsVisible -and $win.FindName('StopUpload').IsVisible}
+Invoke-VaultButton MergeFind
+Wait-View {$win.FindName('MergeFirst').Items.Count -gt 0 -and !$win.FindName('MergePublish').IsVisible -and $win.FindName('MergeSummary').Text.Contains("found")}
 Invoke-VaultButton SpaceReview
 Wait-View {$win.FindName('SpaceReport').Text.Contains('USB backups') -and $win.FindName('SpaceReport').Text.Contains('Shared media') -and !$win.FindName('SpaceGuide').IsVisible}
 $win.Close()
