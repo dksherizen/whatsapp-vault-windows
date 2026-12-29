@@ -1,5 +1,7 @@
 # WhatsApp Vault 2.1 for Windows
 
+[2.1.0 Windows installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.1.0/WhatsApp-Vault-Setup-2.1.0.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.1.0/WhatsAppVault-Windows-Portable.zip) · [Previous 2.0.10 release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v2.0.10)
+
 Search WhatsApp chats, play voice notes and keep an AI-readable history on your PC. Choose one private synced folder if you want to share that history between computers.
 
 ## Getting started

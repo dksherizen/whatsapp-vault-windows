@@ -175,3 +175,29 @@ jobs:
             dist/WhatsApp-Vault-Setup-${{ steps.ver.outputs.version }}.exe
             dist/WhatsAppVault-Windows-Portable.zip
           retention-days: 30
+
+  attach-tested-2-1:
+    if: github.ref == 'refs/heads/beta/2.0' && github.event.head_commit.message == 'Package WhatsApp Vault 2.1.0 for Windows'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the tested build and attach it to the empty 2.1.0 draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha=409e939cc93061eb858f44477db7d6078a3c6db3
+          gh api "repos/$GH_REPO/actions/runs/52508785381" | jq -e --arg sha "$sha" '.head_sha==$sha and .head_branch=="beta/2.0" and .conclusion=="success"'
+          gh api "repos/$GH_REPO/actions/artifacts/18139536515/zip" > build.zip
+          echo 'cf16e86f84db6bf4668a6d2640ff35183f66491e3962b3cf81776787d7abcb22  build.zip' | sha256sum -c -
+          setup=WhatsApp-Vault-Setup-2.1.0.exe
+          portable=WhatsAppVault-Windows-Portable.zip
+          unzip -q build.zip "$setup" "$portable"
+          unzip -tq "$portable"
+          test "$(unzip -p "$portable" version.txt | tr -d '\r\n')" = 2.1.0
+          sha256sum "$setup" "$portable"
+          gh api "repos/$GH_REPO/releases/502432671" | jq -e --arg sha "$sha" '.draft and .tag_name=="v2.1.0" and .target_commitish==$sha and (.assets | length)==0'
+          gh release upload v2.1.0 "$setup" "$portable"
