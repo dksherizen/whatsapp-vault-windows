@@ -1,8 +1,16 @@
-# WhatsApp Vault 2.0.6 for Windows
+# WhatsApp Vault 2.0.7 for Windows
 
 For a source checkout, install Python 3.12 and the packages in requirements.txt, then run start-windows.bat. For a portable build, extract the whole ZIP to a fresh local folder. Start WhatsAppVault.exe. The python and whatsapp_vault directories must remain alongside the program. The installer adds a separate WhatsApp Vault 2.0 shortcut. This build has no in-app release checks or installation options.
 
 The separate local profile lives under %LOCALAPPDATA%\WhatsAppVault-Beta2. An empty list on first launch is expected. There is no automatic import of the installed vault. Closing hides the window. Use Quit Vault 2.0 in the tray to exit.
+
+## Disk space and OneDrive
+
+In **Storage → Check disk space**, compare USB backups, imported originals, readable chats and the shared folder. The first size estimates local disk usage and the second includes online-only content. Measurements can change during sync. Filesystem overhead, hard links and cloud providers can affect estimates.
+
+Keep the USB backup for incremental transfers and keep local media for offline viewing. After Vault completes a sync to a recognized OneDrive folder, check OneDrive says **Up to date** and verify the originals on the web. Confirm in Storage, open the reviewed folder and right-click its **media** folder → **Free up space**. This uses Files On-Demand. Never choose Delete. Check disk space again when OneDrive finishes. Opening online-only files can download them again.
+
+On Windows, new outgoing media copies pause if the next file would leave less than 5 GiB free on the destination. Free space and retry. Imports, phone transfers and other writes still require extra space.
 
 ## Listen to a voice note
 

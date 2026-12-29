@@ -14,6 +14,8 @@ Architecture:
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import shutil
 import gzip
 import hashlib
 import json
@@ -159,6 +161,32 @@ def _copy_verified_blob(src: Path, dst: Path, sha: str, *, outgoing: bool = Fals
                     raise
 
 
+_reserve_lock = threading.Lock()
+_reserved = {}
+_WINDOWS = os.name == "nt"
+
+
+@contextmanager
+def _headroom(src, destination, outgoing):
+    """Account for concurrent outgoing writers before allocating temporary files."""
+    if not outgoing or not _WINDOWS:
+        yield
+        return
+    volume = destination.anchor.casefold()
+    size = src.stat().st_size
+    with _reserve_lock:
+        total = _reserved.get(volume, 0) + size
+        if shutil.disk_usage(destination).free < total + 5 * 2**30:
+            raise RuntimeError("Folder sync paused. Free space on the destination drive "
+                               "for the next original plus 5 GiB, then retry.")
+        _reserved[volume] = total
+    try:
+        yield
+    finally:
+        with _reserve_lock:
+            _reserved[volume] -= size
+
+
 def _copy_blob_once(src: Path, dst: Path, sha: str, *, outgoing: bool = False) -> bool:
     """Return True after a verified copy, False if already present."""
     if dst.is_file() and _matches_sha(dst, sha):
@@ -172,7 +200,7 @@ def _copy_blob_once(src: Path, dst: Path, sha: str, *, outgoing: bool = False) -
         # A shared .tmp file can already be visible to other computers.
         # Never reopen the source between verification and publication.
         source = open_media_stream(src, sha) if outgoing else src.open("rb")
-        with source as reader, tmp.open("xb") as writer:
+        with source as reader, _headroom(src, dst.parent, outgoing), tmp.open("xb") as writer:
             while chunk := reader.read(1024 * 1024):
                 digest.update(chunk)
                 writer.write(chunk)
@@ -345,7 +373,10 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
 
     if parallel:
         with ThreadPoolExecutor(max_workers=6) as workers:
-            collect(workers.map(copy_one, payload["media"]), len(payload["media"]))
+            def batches():
+                for start in range(0, len(payload["media"]), 128):
+                    yield from workers.map(copy_one, payload["media"][start:start+128])
+            collect(batches(), len(payload["media"]))
     else:
         collect(map(copy_one, payload["media"]), len(payload["media"]))
     # Other PCs can race even a small sequential batch. Revalidate deferred

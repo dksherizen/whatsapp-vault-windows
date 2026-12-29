@@ -1,10 +1,18 @@
 # WhatsApp Vault 2.0 for Windows
 
-[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.6/WhatsApp-Vault-Setup-2.0.6.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.6/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
+[Download installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.7/WhatsApp-Vault-Setup-2.0.7.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.0.7/WhatsAppVault-Windows-Portable.zip) · [Previous 1.x release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v1.12.0)
 
 Search iPhone WhatsApp history, preserve original attachments and keep PCs in sync through a private folder. Version 2.0 installs alongside 1.x and reuses the 2.0 preview profile.
 
-Version 2.0.6 plays saved Opus voice notes in Chats and shows USB backup size, locations and available disk space on Backup. Follow iPhone, import and folder progress across all tabs. See the [progress and offline backup guide](BETA.md#follow-a-backup-from-any-tab).
+Version 2.0.7 plays saved Opus voice notes in Chats and shows USB backup size, locations and available disk space on Backup. Follow iPhone, import and folder progress across all tabs. See the [progress and offline backup guide](BETA.md#follow-a-backup-from-any-tab).
+
+## Disk space and OneDrive
+
+In **Storage → Check disk space**, compare USB backups, imported originals, readable chats and the shared folder. The first size estimates local disk usage and the second includes online-only content. Measurements can change during sync. Filesystem overhead, hard links and cloud providers can affect estimates.
+
+Keep the USB backup for incremental transfers and keep local media for offline viewing. After Vault completes a sync to a recognized OneDrive folder, check OneDrive says **Up to date** and verify the originals on the web. Confirm in Storage, open the reviewed folder and right-click its **media** folder → **Free up space**. This uses Files On-Demand. Never choose Delete. Check disk space again when OneDrive finishes. Opening online-only files can download them again.
+
+On Windows, new outgoing media copies pause if the next file would leave less than 5 GiB free on the destination. Free space and retry. Imports, phone transfers and other writes still require extra space.
 
 ## One folder for your Vault
 

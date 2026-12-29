@@ -97,6 +97,7 @@ class VaultApp:
         self.media_store = MediaStore(self.config.media_dir)
         self.db = VaultDB(self.config.db_path, media_store=self.media_store)
         self.token = token or secrets.token_urlsafe(24)
+        self.space_scan = threading.Lock()
         self.sync_lock = threading.RLock()
         # Immutable snapshots let the desktop poll even during a bulk SQLite write.
         self.folder_progress = {"state": "idle", "run": ""}
@@ -1198,6 +1199,26 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                         app.saved_import = None
                     self._send_json({"report": report.to_dict(), "hooks": hooks, "sync_filter": app.db.get_sync_filter()})
                     return
+
+            if path == "/api/storage/space":
+                from .storage_space import review, check_cleanup, destination
+                body = self._read_json_body()
+                if not app.space_scan.acquire(blocking=False):
+                    raise ValueError("A disk review is already running.")
+                try:
+                    if body.get("verified"):
+                        folder = destination(app)
+                        if str(folder) != body["verified"]:
+                            raise ValueError("Folder changed. Check disk space again.")
+                        check_cleanup(app, folder)
+                        os.startfile(str(folder))
+                        result = {"opened": True}
+                    else:
+                        result = review(app)
+                finally:
+                    app.space_scan.release()
+                self._send_json(result)
+                return
 
             if path == "/api/sync/auto":
                 self._read_json_body()

@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.6"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.7"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0</TextBlock>
   </DockPanel>
@@ -198,6 +198,19 @@
        </WrapPanel>
       </StackPanel>
      </Border>
+     <StackPanel Margin="0,10,0,0">
+      <WrapPanel>
+       <Button Name="SpaceReview" Content="Check disk space"/>
+       <TextBlock Text="USB backups, local vault and shared folder" VerticalAlignment="Center"/>
+      </WrapPanel>
+      <TextBlock Name="SpaceReport" TextWrapping="Wrap" Margin="4,6"/>
+      <StackPanel Name="SpaceGuide" Visibility="Collapsed" Background="#EBF6F3">
+       <TextBlock Margin="10" TextWrapping="Wrap" Text="Vault cannot confirm upload. Check OneDrive says Up to date and verify the shared media online. Keep the USB backup and local vault."/>
+       <CheckBox Margin="10,0" Name="SpaceVerified" Content="I verified the files online and OneDrive is up to date."/>
+       <Button Margin="10" HorizontalAlignment="Left" Name="SpaceOpen" Content="Open OneDrive folder for cleanup"/>
+       <TextBlock Margin="10,0,10,10" TextWrapping="Wrap" Text="Right-click only media → Free up space. Never use Delete. If Files On-Demand is unavailable, stop. Check disk space again afterward."/>
+      </StackPanel>
+     </StackPanel>
      <Expander Header="Advanced   ·   Working copy and sync settings" Padding="10" Margin="0,12,0,0">
       <StackPanel>
      <Border Background="White" BorderBrush="#DCE9E6" BorderThickness="1" CornerRadius="10" Padding="16" Margin="0,8,0,12">

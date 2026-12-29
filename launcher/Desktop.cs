@@ -1454,6 +1454,27 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(!On(result,"opened"))Say("FolderWarning","Open this path in File Explorer  "+S(result,"path"));
     }
     void BindArchive(){
+        string reviewedFolder="";
+        Click("SpaceReview",async()=>{
+            Get<StackPanel>("SpaceGuide").Visibility=Visibility.Collapsed;
+            Flag("SpaceVerified").IsChecked=false;
+            reviewedFolder="";
+            Say("SpaceReport","Checking file sizes… Large libraries can take several minutes.");
+            try {
+                var result=await Api("storage/space",new {});
+                Say("SpaceReport",S(result,"summary"));
+                reviewedFolder=S(result,"eligible");
+                if(!String.IsNullOrEmpty(reviewedFolder)) Get<StackPanel>("SpaceGuide").Visibility=Visibility.Visible;
+            } catch(Exception error){Say("SpaceReport",error.Message);}
+        });
+        Click("SpaceOpen",async()=>{
+            if(Flag("SpaceVerified").IsChecked!=true || String.IsNullOrEmpty(reviewedFolder)){
+                MessageBox.Show(Window,"Verify the media online first and check the confirmation box.","OneDrive");
+                return;
+            }
+            Flag("SpaceVerified").IsChecked=false;
+            await Api("storage/space",new {verified=reviewedFolder});
+        });
         Click("SaveReader",async()=>{
             try {
                 CheckScope();
