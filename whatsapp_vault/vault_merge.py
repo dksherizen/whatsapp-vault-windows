@@ -38,9 +38,9 @@ def _plain(path):
     return info
 
 
-def _folder(db, value):
+def _folder(db, value, *, allow_drive=False):
     path = Path(value)
-    if not path.is_absolute() or path == path.parent or not path.is_dir():
+    if not path.is_absolute() or (path == path.parent and not allow_drive) or not path.is_dir():
         raise ValueError("Choose an existing dedicated folder.")
     _plain(path)
     if any((ancestor / ".vault-private-recovery").exists() for ancestor in (path, *path.parents)):
@@ -212,8 +212,8 @@ def _copy(source, target, expected=None):
     return value
 
 
-def _private(db, plan, parent):
-    parent = _folder(db, parent)
+def _private(db, plan, parent, *, allow_drive=False):
+    parent = _folder(db, parent, allow_drive=allow_drive)
     protected = list(plan.roots) if plan else []
     if db.get_setting("sync_folder"):
         protected.append(Path(db.get_setting("sync_folder")).resolve())
@@ -252,7 +252,7 @@ def _snapshot(db, plan, parent, progress):
     progress("Checking recovery space and file inventories")
     sources = {"First": plan.roots[0], "Second": plan.roots[1]} if plan else {}
     for name in ("media", "usb_staging"):
-        path = db.db_path.parent / name
+        path = (db.external.root() if getattr(db, "external", None) else db.db_path.parent) / name
         if path.exists():
             sources["Local/" + name] = path
     inventories = {key: _inventory(path) for key, path in sources.items()}
@@ -268,6 +268,12 @@ def _snapshot(db, plan, parent, progress):
     (job / ".vault-private-recovery").touch(exist_ok=False)
     saved = job / "Local" / "vault.db"
     db.backup_to_file(saved)
+    # Recovery is self-contained. Never route a restored copy back to a live drive.
+    if getattr(db, "external", None) and db.external.binding:
+        from .external_storage import SETTING
+        with closing(sqlite3.connect(saved)) as copy:
+            copy.execute("DELETE FROM settings WHERE key=?", (SETTING,))
+            copy.commit()
     _check_db(saved)
     manifest = {"Local/vault.db": _digest(saved)}
     done = 0

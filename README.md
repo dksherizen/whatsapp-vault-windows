@@ -6,6 +6,15 @@ Search iPhone WhatsApp history, preserve original attachments and keep PCs in sy
 
 Version 2.0.8 plays saved Opus voice notes in Chats and shows USB backup size, locations and available disk space on Backup. Follow iPhone, import and folder progress across all tabs. See the [progress and offline backup guide](BETA.md#follow-a-backup-from-any-tab).
 
+## Optional external backup drive in 2.0.10
+
+1. Wait for any import or sync to finish. Leave the iPhone disconnected. In **Storage → Use an external drive**, choose a private folder on a separate NTFS or exFAT SSD, outside any shared or cloud folder. Use a drive you control, preferably encrypted. Vault checks available space, including allocation units and a 5 GiB reserve.
+2. Keep the PC awake and the SSD attached. Vault copies saved iPhone backups, incremental metadata and media into a new folder and verifies each file with SHA-256. The internal copies stay in place. If copying stops before activation, keep the originals. An incomplete destination can consume space and a new attempt uses a fresh folder.
+3. Check the connected drive in Storage, open some attachments and check the saved backups in Backup. Before another phone backup changes the files, verify an independent recovery copy. **Free verified local copies** is optional and permanently removes matching internal files after rechecking both copies. Changed or missing destination files block verification. An interruption during deletion can leave some verified copies on the PC. This operation cannot verify OneDrive.
+4. Keep this drive for future backups. Leave its Vault Storage folder and marker intact. Vault recognizes the volume after a drive letter change. Quit Vault and use Windows Eject before unplugging. Text history and search stay on the PC. Reconnect the drive for media, iPhone backups and folder sync. Do not run older versions against this profile after switching.
+
+Database, local indexes, temporary workspace and any cloud client cache still need internal space. Moving backup storage leaves cloud pairing, upload mode and Windows credentials unchanged. A synced media folder can still use local space. Review the direct OneDrive option separately.
+
 ## Merge existing vaults in 2.0.9
 
 **Storage → Merge existing vaults** combines two shared 2.0 histories in a new folder. Keep both originals. Nothing here changes the paired location. Ordinary background sync still runs outside the merge operation. Let your provider finish first, quit Vault on the other PC and avoid importing during this process.

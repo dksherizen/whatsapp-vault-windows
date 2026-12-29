@@ -199,3 +199,35 @@ def test_compatible_default_folder_is_used_and_provider_refusal_stops_before_wri
     phone.usable = True
     connect(phone)
     assert phone.transfers == [("default", False, ["Message/Media/photo-2.jpg"])]
+
+
+def test_external_drive_keeps_incremental_backup_after_local_cleanup(phone, tmp_path, monkeypatch):
+    from whatsapp_vault import external_storage as ext
+    drive = tmp_path / "ssd"
+    drive.mkdir()
+    monkeypatch.setattr(ext, "_volume", lambda path: "external" if path.is_relative_to(drive) else "local")
+    monkeypatch.setattr(ext, "_mounts", lambda: [])
+    assert connect(phone)["transfer_mode"] == "full"
+    app = phone.app
+    app.change_storage(dict(action="copy", folder=str(drive), confirm=True))
+    app.change_storage(dict(action="cleanup", confirm=app.backup_storage()["cleanup"]))
+    assert len(phone.manager.list_staged_backups()) == 1
+    marker = app.db.external.root() / ext.MARKER
+    key = marker.read_bytes()
+    marker.unlink()
+    phone.auto.poll(set())
+    phone.auto.poll(set())
+    phone.auto.poll({DEVICE.lower()})
+    assert len(phone.transfers) == 1 and phone.auto.enabled
+    assert not any(p.is_file() for p in phone.root.rglob("*"))
+    marker.write_bytes(key)
+    phone.count = 2
+    phone.auto.poll({DEVICE.lower()})
+    phone.manager._worker.join(10)
+    result = phone.manager.get_state()
+    assert result["status"] == "completed" and result["transfer_mode"] == "incremental", result
+    assert phone.transfers[-1] == (DEVICE, False, ["Message/Media/photo-2.jpg"])
+    assert result["last_report"]["messages_added"] == result["last_report"]["media_added"] == 1
+    assert app.db.get_stats()["media_count"] == 2 and app.db.check_integrity()["ok"]
+    assert phone.manager.last_import_hooks["cloud_sync"]["media_pushed"] == 1
+    assert not any(p.is_file() for p in app.config.media_dir.rglob("*"))

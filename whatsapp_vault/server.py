@@ -122,6 +122,7 @@ class VaultApp:
         self.updates = Updates(self.db)
         self.request_lock = threading.Lock()
         self.active_posts = 0
+        self.moving_storage = False
         self.desktop_attached = False
 
     def begin_update(self, version):
@@ -188,12 +189,39 @@ class VaultApp:
         return report
 
     def backup_storage(self):
-        root = self.config.usb_staging_dir
+        def free(path):
+            try:
+                return shutil.disk_usage(path).free
+            except OSError:
+                return None
+        external = self.db.external
+        online = external.connected()
+        binding = external.binding or {}
+        if binding and online:
+            self.usb_manager.storage_changed()
+        root = external.last if binding else self.config.data_dir
+        return dict(staging=str(root / "usb_staging"), vault=str(self.config.data_dir),
+                    free_bytes=free(root) if online else None, media=str(root / "media"),
+                    local_free=free(self.config.data_dir) if binding else None,
+                    external=bool(binding), offline=not online, progress=external.progress,
+                    copied_bytes=binding.get("size", 0),
+                    cleanup=binding["id"] if online and binding.get("receipt") else "")
+
+    def change_storage(self, body):
+        if not self.sync_lock.acquire(blocking=False):
+            raise RuntimeError("Wait for folder sync to finish.")
         try:
-            free = shutil.disk_usage(root).free
-        except OSError:
-            free = None
-        return dict(staging=str(root), vault=str(self.config.data_dir), free_bytes=free)
+            worker = self.enrich_manager.worker
+            if worker and worker.is_alive():
+                raise RuntimeError("Wait for media processing to finish.")
+            with self.usb_manager.previous_import_session():
+                result = self.db.external.run(body)
+                if body.get("action") == "copy":
+                    self.pending_media = None
+                    self.usb_manager.storage_changed()
+                return result
+        finally:
+            self.sync_lock.release()
 
     def sync_snapshot(self):
         snapshot = self.folder_progress.copy()
@@ -225,6 +253,8 @@ class VaultApp:
 
     def auto_sync(self) -> dict[str, Any]:
         """One desktop timer pass. Never queue behind an import or pair a folder."""
+        if not self.db.external.connected():
+            return {"state": "offline"}
         if not self.sync_lock.acquire(blocking=False):
             return {"state": "busy"}
         try:
@@ -472,11 +502,11 @@ class VaultApp:
             target.mkdir(parents=True, exist_ok=True)
             return target.resolve()
         if key == "media":
-            target = self.config.media_dir
+            target = self.media_store.root
             target.mkdir(parents=True, exist_ok=True)
             return target.resolve()
         if key == "usb_staging":
-            target = self.config.usb_staging_dir
+            target = self.usb_manager.staging_root
             target.mkdir(parents=True, exist_ok=True)
             return target.resolve()
         if key == "cloud_sync_dir":
@@ -798,11 +828,15 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 app = self.server.app
                 session = qs.get("log_session", [""])[0]
                 offset = int(qs.get("log_from", ["0"])[0])
+                storage = app.backup_storage()
                 self._send_json({**app.usb_manager.get_state(session, offset), "automation": app.usb_auto.status(),
-                                 "storage": app.backup_storage()})
+                                 "storage": storage})
                 return
             if path == "/api/usb/staged":
                 manager = self.server.app.usb_manager
+                if not manager.db.external.connected():
+                    self._send_json({"staged": [], "offline": True})
+                    return
                 if qs.get("summary") == ["1"]:
                     summary = {}
                     self._send_json({"staged": manager.list_staged_backups(summary=summary), **summary})
@@ -919,12 +953,20 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             if app.updates.installing:
                 self._send_json({"error": "Vault is restarting for an update."}, status=HTTPStatus.CONFLICT)
                 return
+            if app.moving_storage or (path == "/api/storage/external" and app.active_posts):
+                self._send_json({"error": "Storage is busy. Wait for the current operation to finish."},
+                                status=HTTPStatus.CONFLICT)
+                return
+            if path == "/api/storage/external":
+                app.moving_storage = True
             app.active_posts += 1
         try:
             self._handle_post(path, app)
         finally:
             with app.request_lock:
                 app.active_posts -= 1
+                if path == "/api/storage/external":
+                    app.moving_storage = False
 
     def _handle_post(self, path: str, app: VaultApp) -> None:
         try:
@@ -1206,6 +1248,10 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                         app.saved_import = None
                     self._send_json({"report": report.to_dict(), "hooks": hooks, "sync_filter": app.db.get_sync_filter()})
                     return
+
+            if path == "/api/storage/external" and app.desktop_attached:
+                self._send_json(app.change_storage(self._read_json_body()))
+                return
 
             if path == "/api/merge" and app.desktop_attached:
                 body = self._read_json_body()

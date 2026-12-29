@@ -101,14 +101,22 @@ def review(app):
     unavailable = False
     try:
         folder = destination(app)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         folder = None
         unavailable = True
     lines = ["Estimated on disk  /  file size  ·  snapshot, including online-only file sizes"]
     skipped = 0
+    drive = None
+    if app.db.external.binding:
+        if app.db.external.connected():
+            drive = app.db.external.root()
+        else:
+            lines.append("Backup drive offline. Only internal storage can be measured.")
     for path, groups in [(local, {"usb_staging": "USB backups · keep for incremental backups",
                                  "media": "Local media", "ai-archive": "Local readable chats",
                                  "*": "Database and other local files"}),
+                         (drive, {"usb_staging": "External USB backups · keep for incremental backups",
+                                  "media": "External media", "*": "Drive verification files"}),
                          (folder, {"media": "Shared media", "chats": "Shared readable chats",
                                    "*": "Bundles and other shared files"})]:
         if path is None:

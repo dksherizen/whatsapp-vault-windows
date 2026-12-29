@@ -225,7 +225,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Get<TextBlock>("AutoStatus").Foreground=ok?Brushes.SeaGreen:Brushes.SaddleBrown;
     }
     async Task AutoSync(){
-        if(autoRunning)return;
+        if(autoRunning || driveWorking || driveOffline)return;
         autoRunning=true;
         int current=pairing;
         nextSync=DateTime.MaxValue;
@@ -240,6 +240,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             var response=await Api("sync/auto",new {});
             if(current!=pairing)return;
             string state=S(response,"state");
+            if(state=="offline"){ SyncLabel("Sync paused · Reconnect backup drive"); return; }
             if(state=="local"){ SyncLabel(""); return; }
             if(state=="busy"){ SyncLabel("Vault busy · Will retry"); return; }
             if(state=="paused"){ SyncLabel("Uploads paused · See Storage"); return; }
@@ -609,7 +610,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
 
     void UpdateActions(){
         var item=Get<ComboBox>("Sources").SelectedItem as ComboBoxItem;
-        bool idle=!usbBusy && !importingSaved && !pendingClicks.Overlaps(new[]{"Quick","Full","Pick","ReadyImport","Import","Preview","UnlockLater","LegacyCsv"});
+        bool idle=!driveOffline && !driveWorking && !usbBusy && !importingSaved && !pendingClicks.Overlaps(new[]{"Quick","Full","Pick","ReadyImport","Import","Preview","UnlockLater","LegacyCsv"});
         B("Cancel").IsEnabled=canCancel && !pendingClicks.Contains("Cancel");
         B("Import").IsEnabled=idle && item!=null && !On((Row)item.Tag,"pick_chats");
         B("Preview").IsEnabled=idle && item!=null;
@@ -656,6 +657,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(usbBusy)info="Vault is busy. A backup being updated may be unavailable until the iPhone finishes. This list will refresh automatically.";
         else if(On(result,"incomplete"))info+=" An unfinished backup cannot be imported.";
         if(On(result,"unreadable"))info+=" Some folders could not be read. Check folder access.";
+        if(On(result,"offline"))info="Reconnect the backup drive to see saved backups.";
         Say("SourceInfo",info);
         UpdateActions();
     }
@@ -1006,9 +1008,28 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         double n=Convert.ToDouble(bytes);
         return n>0 && n<10000000?"<0.01 GB":(n/1000000000.0).ToString("N2")+" GB";
     }
+    bool driveOffline,driveWorking;
+    string driveCleanup="",drivePath="",driveProgress="";
     void BackupStorage(Row data){
         var storage=(Row)data["storage"];
         string root=S(storage,"staging"), path=S(data,"backup_folder");
+        bool external=On(storage,"external"), offline=On(storage,"offline");
+        if(offline!=driveOffline || root!=drivePath){
+            lastScan="";
+            if(driveOffline && !offline)nextSync=DateTime.UtcNow;
+            if(offline)SyncLabel("Sync paused · Reconnect backup drive");
+        }
+        driveOffline=offline;
+        drivePath=root;
+        driveProgress=S(storage,"progress");
+        driveCleanup=S(storage,"cleanup");
+        B("DriveChoose").Visibility=external?Visibility.Collapsed:Visibility.Visible;
+        B("DriveClean").Visibility=driveCleanup==""?Visibility.Collapsed:Visibility.Visible;
+        B("DriveClean").Content="Free verified local copies… ("+GB(storage["copied_bytes"])+" originally copied)";
+        string note="Backup drive disconnected or unrecognized. Reconnect it for backups, media and sync. You can still read chats.";
+        Say("DriveStatus",driveProgress!=""?driveProgress:offline?note:external?
+            "Connected   ·   "+Path.GetDirectoryName(root)+"   ·   "+(Value(storage,"free_bytes")==null?"Free space unknown":GB(storage["free_bytes"])+" free"):
+            "This PC   ·   "+S(storage,"vault"));
         if(On(data,"staged_import"))path=S(data,"ready_path");
         string drive=Path.GetPathRoot(root).TrimEnd(Path.DirectorySeparatorChar);
         object free=Value(storage,"free_bytes");
@@ -1017,7 +1038,13 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(S(data,"status")=="idle")saved="USB backup storage";
         Say("BackupSpace",saved+"   ·   "+drive+"   "+(free==null?"Free space unavailable":GB(free)+" free"));
         Say("BackupLocation","USB backup   "+(path==""?root:path));
-        Say("VaultLocation","Imported chats and media   "+S(storage,"vault"));
+        if(offline){
+            Say("BackupSpace",note);
+            Say("BackupLocation","Last known backup location   "+root);
+        }
+        Say("VaultLocation",external?"Chats   "+S(storage,"vault")+
+            (Value(storage,"local_free")==null?"":"   ·   "+GB(storage["local_free"])+" free")+
+            (offline?"":"\nOriginal media   "+S(storage,"media")):"Imported chats and media   "+S(storage,"vault"));
     }
     async Task UsbStatus(){
         int request=++statusRequest;
@@ -1086,6 +1113,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(S(data,"media_notice")!="")phone+="   ·   Media pending";
         }
         Activity("PhoneActivity",phone==""?"":"iPhone   ·   "+phone,active?percent:0);
+        if(driveProgress!="")Activity("PhoneActivity",driveProgress,0);
+        else if(driveOffline && !active)Activity("PhoneActivity","Reconnect your backup drive for media, backup and sync. Text chats are available.",0);
         Say("Stage",stage);
         string counts=state=="running"?"   ·   "+S(data,"kept_files")+" files saved   ·   "+S(data,"discarded_files")+" skipped":"";
         var report=Value(data,"last_report") as Row;
@@ -1541,7 +1570,24 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             B("MergeBackup").IsEnabled=B("MergeFind").IsEnabled=B("MergePreview").IsEnabled=B("MergeTrial").IsEnabled=B("MergePublish").IsEnabled=true;
         }
     }
+    async Task ChangeDrive(bool clean){
+        string folder=clean?null:Choose();
+        string receipt=driveCleanup;
+        if(clean){
+            if(receipt=="" || driveOffline || !Confirm("Permanently remove the verified copies of your iPhone backups and media from this PC?\n\nVault will recheck both copies first. You will need the drive for media and future backups. Verify an independent recovery copy before continuing. This does not check OneDrive.\n\nKeep connected   "+Path.GetDirectoryName(drivePath)))return;
+        }else if(folder==null || !Confirm("Copy iPhone backups and original media into a new private folder on this drive?\n\n"+folder+"\n\nUse a dedicated, unsynced NTFS or exFAT drive. Keep it plugged in. After verification, Vault will use it for future backups and media. Existing copies will stay on this PC until you choose to free space."))return;
+        driveWorking=true;
+        Say("DriveResult","Keep Vault running and the drive connected.");
+        try{
+            var result=await Api("storage/external",new {action=clean?"cleanup":"copy",folder=folder,confirm=clean?(object)receipt:true});
+            Say("DriveResult",S(result,"summary"));
+            await UsbStatus();
+        }catch(Exception ex){Say("DriveResult",ex.Message);}
+        finally{driveWorking=false;}
+    }
     void BindArchive(){
+        Click("DriveChoose",()=>ChangeDrive(false));
+        Click("DriveClean",()=>ChangeDrive(true));
         B("BrowseFirst").Click+=(s,e)=>SetMergeFolder("MergeFirst");
         B("BrowseSecond").Click+=(s,e)=>SetMergeFolder("MergeSecond");
         Get<ComboBox>("MergeFirst").SelectionChanged+=(s,e)=>ResetMerge();

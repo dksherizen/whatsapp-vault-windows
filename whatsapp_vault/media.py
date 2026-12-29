@@ -181,8 +181,15 @@ class MediaStore:
     _publish_locks = tuple(threading.Lock() for _ in range(256))
 
     def __init__(self, root: Path) -> None:
-        self.root = Path(root).resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
+        self._root = Path(root).resolve()
+        self._root.mkdir(parents=True, exist_ok=True)
+        self.external = None
+
+    @property
+    def root(self) -> Path:
+        if self.external and self.external.binding:
+            return self.external.root() / "media"
+        return self._root
 
     def _target_path(self, digest: str, ext: str) -> tuple[Path, str]:
         sub = digest[:2]
@@ -276,8 +283,12 @@ class MediaStore:
         """Safely resolve a stored relative media path; reject path traversal."""
         if not rel_path or "\\" in rel_path or rel_path.startswith("/"):
             return None
-        candidate = (self.root / rel_path).resolve()
-        if not candidate.is_relative_to(self.root):
+        try:
+            root = self.root
+            candidate = (root / rel_path).resolve()
+        except (OSError, RuntimeError):
+            return None
+        if not candidate.is_relative_to(root):
             return None
         return candidate if candidate.is_file() else None
 

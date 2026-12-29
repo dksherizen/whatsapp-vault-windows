@@ -1585,8 +1585,10 @@ class USBSyncManager:
         on_import_complete: Optional[Callable[[ImportReport], None]] = None,
     ) -> None:
         self.db = db
-        self.staging_root = Path(staging_root)
-        self.staging_root.mkdir(parents=True, exist_ok=True)
+        self._local_staging = Path(staging_root)
+        self._last_staging = self._local_staging
+        self.credential_root = self._local_staging.parent
+        self._local_staging.mkdir(parents=True, exist_ok=True)
         self.on_import_complete = on_import_complete
         self._lock = threading.RLock()
         self._state = USBJobState()
@@ -1598,7 +1600,28 @@ class USBSyncManager:
         self._prior_status: dict[str, Any] = {}
         self._manual_import = False
         self._refresh: PickerRefresh | None = None
-        self._recover_picker()
+        if not getattr(db, "external", None) or db.external.connected():
+            self._last_staging = self.staging_root
+            self._recover_picker()
+
+    @property
+    def staging_root(self):
+        external = getattr(self.db, "external", None)
+        if external and external.binding:
+            return external.root() / "usb_staging"
+        return self._local_staging
+
+    def storage_changed(self):
+        """Keep a password-pending import attached to its verified drive after remount."""
+        with self._lock:
+            current = self.staging_root
+            if current == self._last_staging or (self._worker and self._worker.is_alive()):
+                return
+            for attribute in ("ready_path", "backup_folder"):
+                value = getattr(self._state, attribute)
+                if value and Path(value).is_relative_to(self._last_staging):
+                    setattr(self._state, attribute, str(current / Path(value).relative_to(self._last_staging)))
+            self._last_staging = current
 
     def _recover_picker(self) -> None:
         """Recover an interrupted pair of folder renames before offering staged imports."""

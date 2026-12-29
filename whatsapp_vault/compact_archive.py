@@ -245,6 +245,8 @@ def validate_folder(db: VaultDB, folder: str) -> Path:
     if not root.is_absolute() or root == root.parent or root != root.resolve():
         raise ValueError("Use a full path to a dedicated folder without redirects.")
     protected = [db.db_path.parent, db.media_store.root.resolve()]
+    if db.external.binding:
+        protected.append(db.external.root())
     sync = db.get_setting("sync_folder", "")
     if sync:
         protected.append(Path(sync).resolve())

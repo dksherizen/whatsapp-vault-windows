@@ -67,7 +67,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.9')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.0.10')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 Wait-View {$win.FindName('Stage').Text.Contains('100%') -and $win.FindName('ReadyPanel').IsVisible}
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedItem.Tag.udid -eq 'SAMPLE'}
@@ -77,6 +77,7 @@ Invoke-VaultButton Staged
 Wait-View {$win.FindName('Import').IsEnabled -and $win.FindName('Sources').Items.Count -eq 2}
 $win.FindName('Tabs').SelectedIndex=2
 Wait-View {$win.FindName('Selection').Items.Count -eq 1}
+Wait-View {$win.FindName('DriveChoose').IsVisible -and !$win.FindName('DriveClean').IsVisible -and $win.FindName('DriveStatus').Text.Contains('This PC')}
 Wait-View {$win.FindName('LocalPath').Text.EndsWith('local') -and $win.FindName('Shared').Text.EndsWith('mirror')}
 Wait-View {$win.FindName('LocalCounts').Text.Contains('320 messages') -and $win.FindName('Scope').Text.Contains('320 messages')}
 Wait-View {$win.FindName('OpenReadable').IsVisible -and $win.FindName('OpenReadable').Content -eq 'Open AI-readable chats'}

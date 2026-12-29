@@ -20,7 +20,7 @@
  </Window.Resources>
  <DockPanel Margin="16" Background="#F3F7F6">
   <DockPanel DockPanel.Dock="Top" Margin="8,0,0,14">
-   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.9"/>
+   <TextBlock DockPanel.Dock="Right" Name="Version" VerticalAlignment="Center" Foreground="#56746F" Margin="12,0" Text="Version 2.0.10"/>
    <TextBlock DockPanel.Dock="Right" Name="AutoStatus" VerticalAlignment="Center" Margin="8,0" ToolTip="Checks the local sync folder every five minutes, including in the tray. Check your cloud app for delivery."/>
    <TextBlock FontWeight="Bold" FontSize="21" Foreground="#006D60" VerticalAlignment="Center">WhatsApp Vault   ·   2.0</TextBlock>
   </DockPanel>
@@ -206,6 +206,18 @@
         <Button Name="Conflicts" Visibility="Collapsed" Content="Review differing messages"/>
 
        </WrapPanel>
+      </StackPanel>
+     </Border>
+     <Border Background="#F3F7F6" Padding="16" CornerRadius="10" Margin="0,12,0,0">
+      <StackPanel>
+       <TextBlock Text="Backup drive" FontWeight="SemiBold" FontSize="17"/>
+       <TextBlock Name="DriveStatus" TextWrapping="Wrap" Margin="0,6,0,4"/>
+       <TextBlock TextWrapping="Wrap" Text="Keep chats and search on this PC. A private external drive can hold iPhone backups and original media. Your shared folder and upload settings stay the same."/>
+       <WrapPanel Margin="0,6,0,0">
+        <Button Name="DriveChoose" Content="Use an external drive…" Visibility="Collapsed"/>
+        <Button Name="DriveClean" Content="Free verified local copies…" Visibility="Collapsed"/>
+       </WrapPanel>
+       <TextBlock Name="DriveResult" TextWrapping="Wrap" FontWeight="SemiBold"/>
       </StackPanel>
      </Border>
      <StackPanel Margin="0,10,0,0">

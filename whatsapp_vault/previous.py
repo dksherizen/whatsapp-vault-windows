@@ -47,7 +47,9 @@ def import_previous(db: VaultDB, root: Path, progress=None):
         if not counts["chats"]:
             raise ValueError("The old vault has no chats.")
         size=src.execute("SELECT coalesce(sum(size_bytes),0) FROM media").fetchone()[0]
-        if shutil.disk_usage(db.db_path.parent).free < size + 4*old.stat().st_size + 100_000_000:
+        external = db.external.binding
+        if ((external and shutil.disk_usage(db.media_store.root).free < size + 100_000_000)
+                or shutil.disk_usage(db.db_path.parent).free < (0 if external else size) + 4*old.stat().st_size + 100_000_000):
             raise ValueError("Not enough local space for a verified copy.")
         # Fail closed on an interrupted or partial migration. Identical verified
         # blobs may be reused on retry, but no existing file may be overwritten.

@@ -75,7 +75,7 @@ def attached_phones() -> set[str]:
 class UsbAutomation:
     def __init__(self, manager: USBSyncManager, store=None):
         self.manager = manager
-        self.store = store or WindowsPassword(manager.staging_root.parent)
+        self.store = store or WindowsPassword(getattr(manager, "credential_root", None) or manager.staging_root.parent)
         self.available = store is not None or sys.platform == "win32"
         self.lock = threading.RLock()
         self.stop = threading.Event()

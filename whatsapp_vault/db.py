@@ -440,6 +440,10 @@ class VaultDB:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+        from .external_storage import ExternalStorage
+        # Export snapshots reuse the live media store without rebinding its owner.
+        self.external = self.media_store.external or ExternalStorage(self)
+        self.media_store.external = self.external
 
     @contextmanager
     def _savepoint(self):
