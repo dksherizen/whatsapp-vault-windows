@@ -23,7 +23,9 @@ Choose **Storage → Choose folder**, pick an empty private folder and select **
 
 Existing 2.0 pairings automatically create readable files on the next sync. Choose **Storage → Open AI-readable chats**. For recent questions open `recent/YYYY-MM-DD.csv`. For older conversations use `chats_index.csv`. Anyone with folder access can read these files. Changing to a different folder leaves the previous copy in place. The working database stays private on this PC.
 
-Use **Storage → Check disk space** to review the size of your local data, USB backups and shared folder. This scan reads file metadata only.
+Use **Storage → Check disk space** to review the size of your local data, USB backups and shared folder. This scan reads file metadata only. For the shared folder, look under its path and use the second value on the **Total** row for file size, including online-only files.
+
+In 2.1.1, **Folder check complete on this PC** and the counts for messages, media and readable archive files refer to work on this computer. Even with zero media files, Vault can write thousands of Markdown and CSV files. Before reading them online, check your cloud app. In Google Drive for desktop, wait for **Sync activity** to show **Up to date**.
 
 ## Back up when you plug in
 
@@ -55,7 +57,7 @@ Choose **Backup → Import from a saved backup or CSV → Preview older CSV**. V
 | --- | --- |
 | Review **Settings → Privacy**. Choose **Choose folder** and select a new, empty folder on a shared drive or in a synced folder. | Wait for the cloud client to deliver `Vault2-beta.id`. Choose **Storage → Choose folder** and select that same folder. No new phone backup is needed. |
 
-Both PCs send and receive changes on connection, at launch, after imports and every five minutes while running. Closing the window leaves Vault in the system tray. Quitting stops scheduled checks. **Sync now** runs an immediate pass. **Folder checked** confirms a local check. Your cloud provider may still be transferring files.
+Both PCs send and receive changes on connection, at launch, after imports and every five minutes while running. Closing the window leaves Vault in the system tray. Quitting stops scheduled checks. **Sync now** runs an immediate pass. **Local folder checked** confirms a local check. Your cloud provider may still be transferring files.
 
 Keep the shared folder private. The outgoing selection limits what you send. Anyone with folder access can read the incoming history. Deletions are not mirrored. Use a dedicated folder separate from backups, live databases and text exports.
 

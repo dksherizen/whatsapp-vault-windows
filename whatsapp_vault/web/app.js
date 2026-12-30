@@ -3127,7 +3127,7 @@
       warning.textContent = (r.bundles_pending || 0) + " bundles pending · " +
         (r.messages_deferred || 0) + " messages waiting for valid media. Check file availability and sync again.";
       showToast(
-        (r.bundles_pending || r.messages_deferred || r.ai_cleanup_pending ? "Partial sync. Pulled " : "Synced. Pulled ") + (r.messages_pulled || 0) + ", pushed " + (r.messages_pushed || 0) + " msg(s)."
+        (r.bundles_pending || r.messages_deferred || r.ai_cleanup_pending ? "Partial folder sync. Pulled " : "Folder checked on this PC. Check your cloud app for upload status. Pulled ") + (r.messages_pulled || 0) + ", pushed " + (r.messages_pushed || 0) + " msg(s)."
       );
       await loadSyncAndSettings();
       await loadOverview();

@@ -67,7 +67,7 @@ try {
 }
 Wait-View {$win.FindName('Sources').SelectedIndex -eq -1}
 $win.FindName('Tabs').SelectedIndex=1
-Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.1.0')}
+Wait-View {$win.FindName('Previous').Content -eq 'Import from previous Vault' -and $win.FindName('PreviousPanel').Visibility -eq 'Collapsed' -and $win.FindName('Version').Text.Contains('Version 2.1.1')}
 Wait-View {$win.FindName('ProgressLabel').Text.Length -gt 0}
 Wait-View {$win.FindName('Stage').Text.Contains('100%') -and $win.FindName('ReadyPanel').IsVisible}
 Wait-View {$win.FindName('ReadyImport').IsEnabled -and $win.FindName('Sources').SelectedItem.Tag.udid -eq 'SAMPLE'}
@@ -84,7 +84,16 @@ Wait-View {$win.FindName('LocalPath').Text.EndsWith('local') -and $win.FindName(
 Wait-View {$win.FindName('LocalCounts').Text.Contains('320 messages') -and $win.FindName('Scope').Text.Contains('320 messages')}
 Wait-View {$win.FindName('OpenReadable').IsVisible -and $win.FindName('OpenReadable').Content -eq 'Open AI-readable chats'}
 Wait-View {$win.FindName('OpenShared').IsVisible -and $win.FindName('Share').Content -eq 'Change location'}
-Wait-View {$win.FindName('LastSuccess').Text.StartsWith('Last successful folder sync') -and $win.FindName('SyncInfo').Text.Contains('320 messages')}
+Wait-View {$win.FindName('LastSuccess').Text.StartsWith('Last successful folder check on this PC') -and $win.FindName('SyncInfo').Text.Contains('320 messages')}
+Wait-View {$win.FindName('UploadNotice').IsVisible -and $win.FindName('FolderStage').Text -eq 'Folder check complete on this PC'}
+Wait-View {$win.FindName('SyncInfo').Text.Contains('1 media file') -and $win.FindName('SyncInfo').Text.Contains('AI archive files written to folder')}
+$report=[System.Collections.Generic.Dictionary[string,object]]::new()
+$report['synced_at']=1700000600
+$report['messages_pushed']=40
+$report['messages_pulled']=$report['media_pushed']=$report['media_pulled']=0
+$report['ai_archive_files_written']=22
+$summary=$type.GetMethod('TransferText',$flags).Invoke($app,@($report))
+if (!$summary.Contains('40 messages') -or !$summary.Contains('0 media files') -or !$summary.Contains('22 AI archive files written to folder')) {throw 'Text-only transfer counts are unclear'}
 $type.GetMethod("CheckScope",$flags).Invoke($app,@())
 Wait-View {$win.FindName('Coverage').Text.Contains('320 messages') -and $win.WindowState -eq 'Maximized'}
 Invoke-VaultButton ReviewScope
@@ -94,12 +103,12 @@ Invoke-VaultButton SpaceReview
 Wait-View {$win.FindName('SpaceReport').Text.Contains('USB backups') -and $win.FindName('SpaceReport').Text.Contains('Shared media')}
 $win.Close()
 if ($win.IsVisible) { throw 'Tray close failed' }
-Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Folder checked')}
+Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Local folder checked')}
 $next=$type.GetField('nextSync',$flags)
 Wait-View {[Math]::Round(($next.GetValue($app)-[DateTime]::UtcNow).TotalSeconds) -in 285..300}
 $win.FindName('AutoStatus').Text=''
 $next.SetValue($app,[DateTime]::UtcNow)
-Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Folder checked') -and !$win.IsVisible}
+Wait-View {$win.FindName('AutoStatus').Text.StartsWith('Local folder checked') -and !$win.IsVisible}
 Wait-View {$win.FindName('Selection').Items.Count -eq 2 -and $win.FindName('Coverage').Text.Contains('321 messages') -and !$win.IsVisible}
 Wait-View {$win.FindName('ReaderZone').Text -eq 'America/New_York' -and $win.FindName('ReaderName').Text.Length -gt 0}
 $win.FindName('ReaderName').Text='Sample PC'
@@ -120,7 +129,7 @@ Wait-View {$win.FindName('KeepPassword').IsVisible -and !$win.FindName('KeepPass
 Wait-View {$win.FindName('LegacyCsv').IsEnabled}
 Wait-View {$win.FindName('BackupSpace').Text.Contains('GB free') -and $win.FindName('BackupLocation').Text.Contains('usb_staging') -and $win.FindName('VaultLocation').Text.EndsWith('local')}
 Wait-View {$win.FindName('OpenBackupFiles').IsEnabled -and $win.FindName('OpenVaultFiles').IsEnabled}
-Wait-View {$win.FindName('PhoneActivity').Text.Contains('Import pending') -and $win.FindName('FolderActivity').Text.Contains('Folder sync complete')}
+Wait-View {$win.FindName('PhoneActivity').Text.Contains('Import pending') -and $win.FindName('FolderActivity').Text.Contains('Folder check complete on this PC')}
 $sample=[System.Collections.Generic.Dictionary[string,object]]::new()
 $sample['state']='running'
 $sample['run']='test'
@@ -131,7 +140,8 @@ $sample['total']=6727
 $render=$type.GetMethod('RenderFolder',$flags)
 $render.Invoke($app,@($sample))
 if (!$win.FindName('FolderActivity').Text.Contains('22%') -or !$win.FindName('FolderActivity').Text.Contains('00:04:20') -or !$win.FindName('FolderActivityBar').IsVisible) {throw 'Missing archive progress on Backup'}
-Wait-View {$win.FindName('FolderActivity').Text.Contains('Folder sync complete')}
+Wait-View {$win.FindName('FolderActivity').Text.Contains('Folder check complete on this PC')}
+if (!$win.FindName('FolderActivity').Text.Contains('Cloud upload unverified') -or $win.FindName('FolderActivity').Text.Contains('100%') -or $win.FindName('FolderActivityBar').IsVisible) {throw 'Local completion must not claim cloud delivery'}
 $reminders=[System.Collections.Generic.List[string]]::new()
 $type.GetField('BackupReminder',$flags).SetValue($app,[Action[string]]{ param($message) $reminders.Add($message) })
 $checkReminder=$type.GetMethod('CheckReminder',$flags).Invoke($app,@())

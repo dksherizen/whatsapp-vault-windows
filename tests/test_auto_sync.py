@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from checks.beta_matrix import check, seed
-from whatsapp_vault.cloud_sync import connect_beta
+from whatsapp_vault.cloud_sync import connect_beta, get_cloud_sync_status
 from whatsapp_vault.config import VaultConfig
 from whatsapp_vault.server import VaultApp
 
@@ -262,6 +262,21 @@ def test_live_status_during_manual_sync_and_after_import(peers, monkeypatch):
             thread.join(5)
 
 
+def test_text_only_folder_reports_archive_writes_separately_from_media(peers):
+    app, _, folder = peers
+    connect_beta(app.db, str(folder))
+    seed(app.db, 0, 40, 0)
+    report = app.auto_sync()["report"]
+    assert report["messages_pushed"] == 40
+    assert report["media_pushed"] == 0
+    assert report["ai_archive_files_written"] > 0
+    assert app.sync_snapshot()["report"] == report
+    assert app.auto_sync()["report"]["ai_archive_files_written"] == 0
+    saved = get_cloud_sync_status(app.db)["last_transfer"]
+    assert saved["messages_pushed"] == 40 and saved["media_pushed"] == 0
+    assert saved["ai_archive_files_written"] == report["ai_archive_files_written"]
+
+
 def test_existing_pair_automatically_creates_readable_chats_once(peers):
     from whatsapp_vault.cloud_sync import push_to_shared_folder
 
@@ -289,6 +304,8 @@ def test_existing_pair_automatically_creates_readable_chats_once(peers):
     assert pages.parent == folder / "Chats"
     assert app.open_allowed_folder("readable_chats")["path"] == str(pages)
     assert all((p.read_bytes(), p.stat().st_mtime_ns) == value for p, value in existing.items())
+    assert result["report"]["ai_archive_files_written"] > 0
+    assert get_cloud_sync_status(app.db)["last_transfer"]["ai_archive_files_written"] == result["report"]["ai_archive_files_written"]
     assert not (pages / "media").exists()
     assert any(b"Test message 2" in p.read_bytes() for p in pages.rglob("*.md"))
     assert all(b"private example" not in p.read_bytes() for p in pages.rglob("*") if p.is_file())

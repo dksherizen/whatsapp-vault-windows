@@ -252,7 +252,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             if(state=="review"){ SyncLabel("Auto sync paused · Review privacy"); Say("FolderWarning","Review and save your privacy settings to resume syncing."); return; }
             var report=(Row)response["report"];
             bool conflicts=Convert.ToInt32(response["conflicts"])>0;
-            if(state=="checked" && !conflicts)SyncLabel("Folder checked "+DateTime.Now.ToString("t"),true);
+            if(state=="checked" && !conflicts)SyncLabel("Local folder checked "+DateTime.Now.ToString("t"),true);
             else SyncLabel(state=="index"?"Index delayed · Will retry":state=="pending"?"Transfers pending · Will retry":"Review sync conflicts");
             if(scope!=null){ShowTransfer(report);Say("FolderWarning","");}
             refreshIncoming |= Convert.ToInt32(report["bundles_pulled"])>0 || Convert.ToInt32(report["messages_pulled"])>0;
@@ -1283,6 +1283,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         Say("LocalCounts",String.Format("{0:N0} chats   ·   {1:N0} messages   ·   {2:N0} originals",
             cloud["local_chats"],cloud["local_messages"],cloud["local_originals"]));
         Say("Mode",connected?(On(cloud,"reachable")?"Saved to":"Folder offline"):"Where should Vault save your chats?");
+        if(pairedFolder!=folderPath)Say("SpaceReport","");
         pairedFolder=folderPath;
         legacyDirect=On(cloud,"direct");
         folderPaused=On(cloud,"upload_paused");
@@ -1297,12 +1298,14 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         B("Unshare").Visibility=B("SyncNow").Visibility=B("OpenShared").Visibility=connected?Visibility.Visible:Visibility.Collapsed;
         FolderControls();
         Say("ReadableHint",connected?"Open recent for the last 14 days or chats_index.csv for older messages.":"Open the local archive for your saved privacy selection.");
+        Get<StackPanel>("UploadNotice").Visibility=connected && !legacyDirect && !folderPaused && On(cloud,"reachable")
+            ?Visibility.Visible:Visibility.Collapsed;
         Say("ProviderInfo",legacyDirect?"This profile uses direct OneDrive uploads. Run 2.0.10 to continue syncing. Your settings have been preserved.":
             folderPaused?"Sync is paused. Check space in your folder before resuming.":connected?
-            "One sync updates chats, media and readable files every five minutes, including in the tray. Anyone with folder access can read them. Check your sync app for upload completion.":
+            "Vault checks this folder every five minutes, including in the tray. Anyone with folder access can read the files.":
             "Choose an empty private folder or select an existing Vault folder from another PC. Use a shared location to sync across computers.");
-        Say("LastSuccess",!connected?"":Value(cloud,"last_success_ts")==null?"No successful folder sync recorded yet.":
-            "Last successful folder sync on this PC   ·   "+When(cloud,"last_success_ts"));
+        Say("LastSuccess",!connected?"":Value(cloud,"last_success_ts")==null?"No successful folder check on this PC yet.":
+            "Last successful folder check on this PC   ·   "+When(cloud,"last_success_ts"));
         if(folderRunning)return;
         var bar=Get<ProgressBar>("FolderBar");
         bar.Visibility=Visibility.Collapsed;
@@ -1331,19 +1334,26 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         else if(Convert.ToInt64(report["messages_deferred"])>0 || Convert.ToInt64(report["bundles_pending"])>0 || On(report,"ai_cleanup_pending")){
             Say("FolderStage","Last sync incomplete · Check again");
         }else{
-            Say("FolderStage","Folder up to date   ·   100%");
+            Say("FolderStage",LocalFolderComplete);
             Say("FolderCounts","Elapsed "+Duration(report["elapsed"]));
         }
         if(report!=null)ShowTransfer(report);
     }
+    const string LocalFolderComplete="Folder check complete on this PC";
     string TransferText(Row report){
         if(report==null)return "";
-        return String.Format("Last transfer on this PC  {0}   ·   {1:N0} messages and {2:N0} files sent   ·   {3:N0} messages and {4:N0} files received",
-            When(report,"synced_at"),report["messages_pushed"],report["media_pushed"],report["messages_pulled"],report["media_pulled"]);
+        var lines=new List<string>();
+        if(Convert.ToInt64(report["messages_pushed"])>0 || Convert.ToInt64(report["media_pushed"])>0)
+            lines.Add("To folder   ·   "+CountText(report["messages_pushed"],"message")+"   ·   "+CountText(report["media_pushed"],"media file"));
+        if(Convert.ToInt64(report["messages_pulled"])>0 || Convert.ToInt64(report["media_pulled"])>0)
+            lines.Add("From folder   ·   "+CountText(report["messages_pulled"],"message")+"   ·   "+CountText(report["media_pulled"],"media file"));
+        object written=Value(report,"ai_archive_files_written");
+        if(Convert.ToInt64(written)>0)lines.Add(CountText(written,"AI archive file")+" written to folder");
+        return lines.Count==0?"":"Last changes on this PC   ·   "+When(report,"synced_at")+"\n"+String.Join("\n",lines);
     }
     void ShowTransfer(Row report){
-        bool changed=new[]{"messages_pushed","messages_pulled","media_pushed","media_pulled"}.Any(key=>Convert.ToInt64(report[key])>0);
-        if(changed)lastTransfer=TransferText(report);
+        string changes=TransferText(report);
+        if(changes!="")lastTransfer=changes;
         string info=lastTransfer;
         if(Convert.ToInt64(report["messages_deferred"])>0)
             info+="\n"+CountText(report["messages_deferred"],"message")+" held for missing or locked attachments.";
@@ -1401,7 +1411,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
                 counts=String.Format("{0:N0} of {1:N0} processed   ·   {2:N0} left   ·   ",done,total,total-done)+counts;
             }
             counts+=folderEstimate.Remaining(run+S(data,"stage")+":"+total,total>0?bar.Value:0);
-            Activity("FolderActivity","Folder   ·   "+step+"   ·   "+counts,total>0?bar.Value:0);
+            Activity("FolderActivity","This PC   ·   "+step+"   ·   "+counts,total>0?bar.Value:0);
             Say("FolderStage",step);
             Say("FolderCounts",counts);
             Say("SyncInfo",S(data,"stage").Contains("outgoing originals")?
@@ -1422,12 +1432,12 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         ShowTransfer(report);
         bool complete=state=="complete";
         Activity("FolderActivity",complete?
-            "Folder sync complete on this PC   ·   100%   ·   "+elapsed+"   ·   "+When(report,"synced_at")+"   ·   Check your cloud app for upload status":
+            LocalFolderComplete+"   ·   "+elapsed+"   ·   "+When(report,"synced_at")+"   ·   Cloud upload unverified. Check your sync app.":
             (On(data,"index_pending")?"Local AI archive pending":"Folder changes pending")+"   ·   "+elapsed+"   ·   Vault will retry",0);
-        Say("FolderStage",complete?"Folder up to date   ·   100%":"Some changes still pending");
+        Say("FolderStage",complete?LocalFolderComplete:"Some changes still pending");
         Say("FolderCounts","Elapsed "+elapsed+(complete?"":"   ·   Vault will retry automatically."));
         if(complete)Say("Mode","Saved to");
-        if(complete)Say("LastSuccess","Last successful folder sync on this PC   ·   "+When(report,"synced_at"));
+        if(complete)Say("LastSuccess","Last successful folder check on this PC   ·   "+When(report,"synced_at"));
     }
     void ReviewPrivacy(){
         tabs.SelectedIndex=3;
@@ -1488,6 +1498,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
                 await Api("sync/config",new {expected_filter=reviewed,sync_folder=folder,storage_v2=true,destination=destination});
             }
             ++pairing;
+            Say("SpaceReport","");
+            Activity("FolderActivity","",0);
             folderRunning=false;
             lastRenderedRun="";
             SyncLabel("");
@@ -1512,8 +1524,11 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         });
         Click("SpaceReview",async()=>{
             Say("SpaceReport","Checking sizes… Large libraries can take several minutes.");
-            try{Say("SpaceReport",S(await Api("storage/space",new {}),"summary"));}
-            catch(Exception error){Say("SpaceReport",error.Message);}
+            int current=pairing;
+            try{
+                var report=await Api("storage/space",new {});
+                if(current==pairing)Say("SpaceReport",S(report,"summary"));
+            }catch(Exception error){if(current==pairing)Say("SpaceReport",error.Message);}
         });
         Click("SaveReader",async()=>{
             try {

@@ -921,7 +921,8 @@ def sync_with_shared_folder(
     settings = {"last_cloud_sync_ts": str(now)}
     if db.get_setting("sync_v2_id"):
         settings["folder_last_report"] = json.dumps(dict(report.to_dict(), elapsed=max(0, int(now - started))))
-        if report.messages_pushed or report.messages_pulled or report.media_pushed or report.media_pulled:
+        if (report.messages_pushed or report.messages_pulled or report.media_pushed
+                or report.media_pulled or report.ai_archive_files_written):
             settings["folder_last_transfer"] = settings["folder_last_report"]
         if not partial:
             settings["folder_last_success"] = str(now)
