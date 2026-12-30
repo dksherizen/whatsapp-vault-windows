@@ -27,6 +27,8 @@ Use **Storage → Check disk space** to review the size of your local data, USB 
 
 In 2.1.1, **Folder check complete on this PC** and the counts for messages, media and readable archive files refer to work on this computer. Even with zero media files, Vault can write thousands of Markdown and CSV files. Before reading them online, check your cloud app. In Google Drive for desktop, wait for **Sync activity** to show **Up to date**.
 
+On the 2.1.1 development branch, automatic syncs can reuse unchanged readable pages checked earlier that day. Use **Sync now** for a full check of this PC’s shared readable pages. For large outgoing transfers, other PCs can receive text first. If interrupted, Vault retries the unfinished attachments on its next pass.
+
 ## Back up when you plug in
 
 On **Backup**, select **Turn on automatic backup** once. Earlier automatic Quick Backup users stay on **Messages only** until they switch. Vault can use the password already saved for this iPhone. **Remember password on this PC** alone saves a verified password in Windows Credential Manager and leaves automatic backup off.

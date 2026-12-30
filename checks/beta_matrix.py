@@ -49,7 +49,9 @@ def trial(local,remote,step,files):
         with ThreadPoolExecutor(3) as pool:
             results=list(pool.map(lambda p:push(p,remote),peers[:3]))
         print("concurrent writes", [r['messages_pushed'] for r in results],"seconds",round(perf_counter()-t,2))
-        assert len(list((remote/'bundles').glob('*.gz')))==3
+        published = {p.name.removesuffix('.json.gz') for p in (remote/'bundles').glob('*.gz')}
+        assert published == set().union(*(p.get_applied_bundle_ids() for p in peers[:3]))
+        assert all(r['bundle_id'] in published and r['messages_pushed'] == 2*step for r in results)
         assert len([p for p in (remote/'media').rglob('*') if p.is_file()])==files
         before={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in remote.rglob('*') if p.is_file()}
         for i,p in enumerate(peers):

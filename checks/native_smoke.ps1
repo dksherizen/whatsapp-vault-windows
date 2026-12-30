@@ -143,7 +143,13 @@ $sample['done']=1500
 $sample['total']=6727
 $render=$type.GetMethod('RenderFolder',$flags)
 $render.Invoke($app,@($sample))
-if (!$win.FindName('FolderActivity').Text.Contains('22%') -or !$win.FindName('FolderActivity').Text.Contains('00:04:20') -or !$win.FindName('FolderActivityBar').IsVisible) {throw 'Missing archive progress on Backup'}
+if (!$win.FindName('FolderActivity').Text.Contains('22.2%') -or !$win.FindName('FolderActivity').Text.Contains('00:04:20') -or !$win.FindName('FolderActivityBar').IsVisible) {throw 'Missing archive progress on Backup'}
+$sample['done']=1
+$sample['total']=4000
+$render.Invoke($app,@($sample))
+if (!$win.FindName('FolderActivity').Text.Contains('<0.1%')) {throw 'Low progress rounded down to zero'}
+$type.GetMethod('DelayedFolderStatus',$flags).Invoke($app,@())
+if (!$win.FindName('FolderActivity').Text.Contains('Time left unknown') -or $win.FindName('FolderActivityBar').IsVisible) {throw 'Stale estimate displayed'}
 Wait-View {$win.FindName('FolderActivity').Text.Contains('Folder check complete on this PC') -and $win.FindName('FolderStage').Text -eq 'Folder check complete on this PC'}
 if (!$win.FindName('FolderActivity').Text.Contains('Cloud upload unverified') -or $win.FindName('FolderActivity').Text.Contains('100%') -or $win.FindName('FolderActivityBar').IsVisible) {throw 'Local completion must not claim cloud delivery'}
 $reminders=[System.Collections.Generic.List[string]]::new()

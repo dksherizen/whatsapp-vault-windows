@@ -1095,16 +1095,19 @@ def _import_rows(
             previous = known.pop(key, None)
             cached = attachments.pop(key, None)
             reusable = None
+            if row["local_path"]:
+                previous = None
             if row["local_path"] and cached:
-                sha, rel, size = cached
+                sha, rel, size, sender, reply, typed = cached
                 try:
                     if valid_media_path(sha, rel) and size > 0:
                         path = db.media_store.resolve_rel_path(rel)
                         if path and path.stat().st_size == size:
                             reusable = sha
+                            previous = (sender, reply, typed)
                 except (OSError, ValueError):
                     pass
-            yield row, session, stanza, None if row["local_path"] else previous, reusable
+            yield row, session, stanza, previous, reusable
 
     for row in cursor:
         pk = row["ZCHATSESSION"]
@@ -1375,6 +1378,9 @@ def import_chatstorage_sqlite(
                 # A newer reader can recover an event subtype missing in older vaults.
                 raw_type = row["ZMESSAGETYPE"]
                 event = row["ZGROUPEVENTTYPE"] if raw_type == 6 else None
+                if cached_sha and cached_sha not in seen_media_shas_this_run:
+                    seen_media_shas_this_run.add(cached_sha)
+                    report.media_deduped += 1
                 if existing is not None and event is None:
                     old_name, has_reply, has_type = existing
                     if (has_type or type(raw_type) is not int) and (has_reply or not reply_preview) and not _needs_sender_name_repair(
@@ -1391,9 +1397,6 @@ def import_chatstorage_sqlite(
                 if cached_sha:
                     # insert_message still repairs missing replies and sender names.
                     media_sha = cached_sha
-                    if cached_sha not in seen_media_shas_this_run:
-                        seen_media_shas_this_run.add(cached_sha)
-                        report.media_deduped += 1
                 elif local_rel:
                     stored = None
                     if _selected_media is not None:

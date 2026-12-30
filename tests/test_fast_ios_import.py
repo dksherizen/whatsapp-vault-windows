@@ -176,7 +176,7 @@ def test_exact_match_enriches_reactions_without_fingerprinting(archive, monkeypa
 
 
 @pytest.mark.parametrize("encrypted", [True, False])
-def test_repeat_media_reuses_only_present_attachments(archive, encrypted):
+def test_repeat_media_reuses_only_present_attachments(archive, encrypted, monkeypatch):
     source, vault = archive
     with _source(source) as db:
         db.executescript("""
@@ -196,7 +196,13 @@ def test_repeat_media_reuses_only_present_attachments(archive, encrypted):
         return import_chatstorage_sqlite(vault, source, **{arg: resolve})
 
     assert run().media_added == 1
+    with monkeypatch.context() as clean:
+        clean.setattr(vault, "insert_message", lambda **kw: pytest.fail("unchanged media reinserted"))
+        assert run().media_deduped == 1 and len(calls) == 1
+    with _source(source) as db:
+        db.execute("UPDATE ZWAMESSAGE SET ZPUSHNAME='Sample sender' WHERE Z_PK=1")
     assert run().media_deduped == 1 and len(calls) == 1
+    assert vault.get_chat_messages(vault.get_chat_by_jid("team1@g.us")["id"])[0]["sender_name"] == "Sample sender"
     sha = hashlib.sha256(b"image").hexdigest()
     path = vault.media_store.resolve_rel_path(vault.get_media(sha)["rel_path"])
     path.unlink()

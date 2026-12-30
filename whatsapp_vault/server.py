@@ -161,7 +161,7 @@ class VaultApp:
         with self.sync_lock:
             return self._refresh_after_import(usb=True)
 
-    def sync_folder(self, folder: Path, *, refresh_ai_archive: bool):
+    def sync_folder(self, folder: Path, *, refresh_ai_archive: bool, verify_pages: bool = False):
         """Run under sync_lock. A completed local pass says nothing about provider delivery."""
         start = time.monotonic()
         run = secrets.token_hex(8)
@@ -175,7 +175,7 @@ class VaultApp:
             if not self.db.get_setting("sync_v2_id") and not folder.is_dir():
                 raise RuntimeError("Shared folder unavailable. Reconnect it and sync again.")
             report = sync_with_shared_folder(
-                self.db, folder, refresh_ai_archive=refresh_ai_archive, progress=progress
+                self.db, folder, refresh_ai_archive=refresh_ai_archive, progress=progress, verify_pages=verify_pages
             )
         except Exception:
             self.folder_progress = dict(state="failed", run=run, elapsed=int(time.monotonic() - start))
@@ -1479,7 +1479,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             if not sync_folder:
                 raise ValueError("Configure a shared sync folder (Google Drive / OneDrive / NAS) first.")
             ai_on = app.db.get_setting("ai_archive_enabled", "1") != "0"
-            report = app.sync_folder(Path(sync_folder), refresh_ai_archive=ai_on)
+            report = app.sync_folder(Path(sync_folder), refresh_ai_archive=ai_on, verify_pages=True)
             warning = ""
             if ai_on:
                 try:

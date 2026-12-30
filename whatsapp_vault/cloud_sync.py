@@ -13,7 +13,7 @@ Architecture:
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import shutil
 import gzip
@@ -349,25 +349,49 @@ def ensure_sync_layout(sync_folder: Path) -> tuple[Path, Path]:
     return bundles_dir, media_dir
 
 
+# Each checkpoint is a normal immutable v1 bundle, readable by earlier PCs.
+# Keep small syncs together. In a large pass publish text first, then group
+# all references to an original into the same independently retryable batch.
+_MEDIA_BATCH = 256
+
+
+def _outgoing_batches(payload, enrichments):
+    media = payload["media"]
+    ordered = {item["sha256"]: i // _MEDIA_BATCH for i, item in enumerate(media)}
+    batches = {}
+    for mid, message in zip(payload["message_ids"], payload["messages"], strict=True):
+        sha = message["media_sha256"]
+        # A missing media row must go through the normal deferral checks.
+        key = ordered.get(sha, 0) if sha else -1
+        batch = batches.setdefault(key, {"messages": [], "message_ids": []})
+        batch["messages"].append(message)
+        batch["message_ids"].append(mid)
+    by_sha = {item["sha256"]: item for item in enrichments}
+    for key in sorted(batches):
+        batch = batches[key]
+        jids = {msg["chat_jid"] for msg in batch["messages"]}
+        batch["chats"] = [chat for chat in payload["chats"] if chat["jid"] in jids]
+        start = key * _MEDIA_BATCH
+        batch["media"] = [] if key < 0 else media[start:start + _MEDIA_BATCH]
+        extras = [by_sha.pop(item["sha256"]) for item in batch["media"] if item["sha256"] in by_sha]
+        yield max(0, start), batch, extras
+    # Standalone transcript edits for previously delivered originals.
+    if by_sha:
+        yield len(media), {"chats": [], "messages": [], "message_ids": [], "media": []}, list(by_sha.values())
+
+
 def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress | None = None) -> dict[str, Any]:
-    """Export locally unpushed allowed messages & media into one immutable .json.gz bundle.
+    """Export locally unpushed allowed messages & media in immutable .json.gz bundles.
 
     Strictly enforces Work-Chats-Only allowlist: when sync_filter_mode == 'selected',
     unselected/personal chats and their media NEVER leave this PC.
     """
     _check_folder_mode(db)
     bundles_dir, remote_media_dir = ensure_sync_layout(validate_sync_folder(db, sync_folder))
-    machine_id = db.get_setting("machine_id", "pc")
     allowed_ids = db.get_effective_sync_chat_ids()
     if progress:
         progress("Preparing outgoing messages", 0, 0)
     payload = db.get_unpushed_payload(allowed_chat_ids=allowed_ids)
-    # A bundle is immutable. Keep messages with missing/corrupt media in the
-    # local queue until their blobs are available, without blocking other chats.
-    media_copied = 0
-    ready_shas = set()
-    exhausted_locks = set()
-    parallel = bool(db.get_setting("sync_v2_id")) and len(payload["media"]) >= 32
     if (_WINDOWS and not db.get_setting("folder_copy_confirmed") and payload["media"]
             and sum(m["size_bytes"] for m in payload["media"]) + 5 * 2**30 > shutil.disk_usage(remote_media_dir).free):
         from .storage_space import in_onedrive
@@ -375,6 +399,35 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
             db.set_setting("upload_paused", "1")
             raise RuntimeError("Folder sync paused. Free space on the destination drive, then resume in Storage.")
 
+    total = len(payload["media"])
+    paired = bool(db.get_setting("sync_v2_id"))
+    if not paired or total < 32:
+        return _push_batch(db, bundles_dir, remote_media_dir, allowed_ids, payload, progress, 0, total)
+
+    enrichments = db.get_unpushed_enrichments(
+        allowed_chat_ids=allowed_ids, extra_shas=[m["sha256"] for m in payload["media"]])
+    result = dict(bundle_id=None, messages_pushed=0, media_pushed=0,
+                  enrichments_pushed=0, messages_deferred=0)
+    for offset, batch, extras in _outgoing_batches(payload, enrichments):
+        _check_folder_mode(db)
+        validate_sync_folder(db, sync_folder)
+        report = _push_batch(db, bundles_dir, remote_media_dir, allowed_ids, batch, progress, offset, total, extras)
+        if report["bundle_id"]:
+            result["bundle_id"] = report["bundle_id"]
+        for field in ("messages_pushed", "media_pushed", "enrichments_pushed", "messages_deferred"):
+            result[field] += report[field]
+    return result
+
+
+def _push_batch(db, bundles_dir, remote_media_dir, allowed_ids, payload, progress, offset, total_media,
+                enrichments=None):
+    machine_id = db.get_setting("machine_id", "pc")
+    # A bundle is immutable. Keep messages with missing/corrupt media in the
+    # local queue until their blobs are available, without blocking other chats.
+    media_copied = 0
+    ready_shas = set()
+    exhausted_locks = set()
+    parallel = bool(db.get_setting("sync_v2_id")) and len(payload["media"]) >= 32
     def copy_one(media):
         sha, rel = media["sha256"], media["rel_path"]
         try:
@@ -389,9 +442,14 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError):
             return None, False
 
-    def collect(results, total, stage="Checking and copying outgoing originals"):
+    def collect(results, total, *, retrying=False):
         nonlocal media_copied
-        for sha, copied in _tracked(results, stage, progress, total):
+        stage = "Retrying delayed originals" if retrying else "Checking and copying outgoing originals"
+        def update(label, done, count):
+            progress(label, offset + done, total_media)
+
+        report = update if progress and not retrying else progress
+        for sha, copied in _tracked(results, stage, report, total):
             if sha:
                 ready_shas.add(sha)
                 media_copied += int(copied)
@@ -400,7 +458,9 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
         with ThreadPoolExecutor(max_workers=6) as workers:
             def batches():
                 for start in range(0, len(payload["media"]), 128):
-                    yield from workers.map(copy_one, payload["media"][start:start+128])
+                    pending = [workers.submit(copy_one, item) for item in payload["media"][start:start+128]]
+                    for future in as_completed(pending):
+                        yield future.result()
             collect(batches(), len(payload["media"]))
     else:
         collect(map(copy_one, payload["media"]), len(payload["media"]))
@@ -410,7 +470,7 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
         time.sleep(.05)
         retry = [m for m in payload["media"]
                  if m["sha256"] not in ready_shas and m["sha256"] not in exhausted_locks]
-        collect(map(copy_one, retry), len(retry), "Retrying delayed originals")
+        collect(map(copy_one, retry), len(retry), retrying=True)
 
     # The initial beta bundle must also carry selected chats without messages.
     if db.get_setting("sync_v2_id") and payload["messages"] and not db.get_applied_bundle_ids():
@@ -434,9 +494,10 @@ def push_to_shared_folder(db: VaultDB, sync_folder: Path, *, progress: Progress 
         payload["chats"] = [ch for ch in payload["chats"] if ch["jid"] in ready_jids]
         payload["media"] = [m for m in payload["media"] if m["sha256"] in ready_shas]
 
-    enrichments = db.get_unpushed_enrichments(
-        allowed_chat_ids=allowed_ids, extra_shas=ready_shas
-    )
+    if enrichments is None:
+        enrichments = db.get_unpushed_enrichments(
+            allowed_chat_ids=allowed_ids, extra_shas=ready_shas
+        )
     if missing:
         enrichments = [e for e in enrichments if e["sha256"] not in missing]
 
@@ -812,6 +873,7 @@ def sync_with_shared_folder(
     sync_folder: Path,
     *,
     refresh_ai_archive: bool = True,
+    verify_pages: bool = False,
     progress: Progress | None = None,
 ) -> CloudSyncReport:
     """Perform a full conflict-free Pull + Push cycle with a shared folder."""
@@ -848,7 +910,7 @@ def sync_with_shared_folder(
         time_zone = reader.preferences(db)["time_zone"]
         today = datetime.fromtimestamp(time.time(), reader.zone(time_zone)).date()
         info = None
-        if db.get_setting("readable_pending") != "1" and readable_indexes_present(pages):
+        if not verify_pages and db.get_setting("readable_pending") != "1" and readable_indexes_present(pages):
             info = reader.summary(db, pages, today, time_zone)
         if not info:
             db.set_setting("readable_pending", "1")
@@ -860,7 +922,7 @@ def sync_with_shared_folder(
 
             writing("Saving AI-readable chats")
             archive = build_ai_archive(db, pages, allowed_chat_ids=db.get_effective_sync_chat_ids(),
-                                       progress=writing, recent_day=today,
+                                       progress=writing, recent_day=today, automatic=not verify_pages,
                                        file_progress=(lambda n, total: progress("Saving AI archive files", n, total))
                                        if progress else None)
             writing("Verifying the AI archive and saving sync status")

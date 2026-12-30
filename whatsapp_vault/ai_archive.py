@@ -413,7 +413,7 @@ def _stamp(info):
     return [info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def _stale_files(root: Path, expected: dict[str, str], inventory=None) -> tuple[list[Path], list[Path]]:
+def _stale_files(root: Path, expected: dict[str, str], inventory=None, *, root_only=False) -> tuple[list[Path], list[Path]]:
     """Identify only generated names and abandoned atomic-write files."""
     stale = []
     folders = []
@@ -428,7 +428,8 @@ def _stale_files(root: Path, expected: dict[str, str], inventory=None) -> tuple[
             raise RuntimeError("Another archive update may be active. Retry in a minute.")
         stale.append(path)
 
-    for parent in (root, root / "AI-SKILLS"):
+    # For an inventory pass we do not yet know which root names are generated.
+    for parent in (() if inventory is not None else (root, root / "AI-SKILLS")):
         if parent.resolve() != parent:
             raise ValueError("Archive directory redirects elsewhere.")
         if parent.is_dir():
@@ -440,6 +441,8 @@ def _stale_files(root: Path, expected: dict[str, str], inventory=None) -> tuple[
                 ):
                     check_temp(path)
 
+    if root_only:
+        return stale, folders
     for section in ("by-chat", "by-month", "Chats"):
         parent = root / section
         if parent.resolve() != parent:
@@ -552,17 +555,23 @@ def _build_archive(
     new_hashes: dict[str, str] = {}
     files_written: dict[Path, str | Path] = {}
 
-    # Use directory-entry metadata only for automatic updates on this PC.
-    # Manual verification and shared folders always re-hash the actual bytes.
+    # Only reuse stamps for this PC's own pages. The shared manifest alone
+    # cannot authorize a skip. ArchiveReuse checks our private receipt first.
     local = root == db.db_path.parent / "ai-archive" and snapshot is None and not portable and not is_filtered
+    paired = recent_day is not None and snapshot is None and not portable
     inventory = {}
-    if local:
-        candidates, local_folders = _stale_files(root, {}, inventory)
+    if local or paired:
+        candidates, scanned_folders = _stale_files(root, {}, inventory)
+    # Bind stamps to a destination and day, so a move, manual check or day
+    # rollover verifies all page bytes even if timestamps were preserved.
+    time_zone = db.get_setting("archive_time_zone") or DEFAULT_ZONE
+    stamp_scope = [str(root), db.get_setting("sync_v2_id"), recent_day.isoformat(), time_zone] if paired else None
 
     def verified(rel, digest):
         stamp = inventory.get(rel)
-        if local and automatic and stamp and reuse and reuse.old_stamps.get(rel) == stamp:
-            return True
+        if automatic and stamp and reuse and reuse.old_stamps.get(rel) == stamp:
+            if local or (paired and reuse.old.get("stamp_scope") == stamp_scope):
+                return True
         return _verified_page(root / rel, digest)
 
     def write_if_changed(rel_path: str, content: str | Path) -> None:
@@ -577,7 +586,6 @@ def _build_archive(
 
     # Summaries live only in the private vault. Local and shared targets have independent checkpoints.
     key = "archive_receipts." + ("local" if root == db.db_path.parent / "ai-archive" else "mirror")
-    time_zone = db.get_setting("archive_time_zone") or DEFAULT_ZONE
     reuse = None
     saved = ""
     if not portable and snapshot is None:
@@ -747,9 +755,10 @@ def _build_archive(
 
     # Publish data before indexes and mark an interrupted multi-file update
     # explicitly. A later refresh must not trust a partially applied manifest.
-    if local:
+    if local or paired:
         stale = [p for p in candidates if p.relative_to(root).as_posix() not in new_hashes]
-        folders = local_folders
+        stale.extend(_stale_files(root, new_hashes, root_only=True)[0])
+        folders = scanned_folders
     else:
         stale, folders = _stale_files(root, new_hashes)
     if recent_day is not None:
@@ -774,7 +783,7 @@ def _build_archive(
                 file_progress(number, total)
             elif progress and (number == 1 or number % 100 == 0 or number == total):
                 progress(f"Saving AI archive files: {number:,} of {total:,}…")
-            if local and path.parent.parent != root and path.parent != root:
+            if (local or paired) and path.parent.parent != root and path.parent != root:
                 inventory[path.relative_to(root).as_posix()] = _stamp(path.stat())
         for path in stale:
             path.unlink(missing_ok=True)
@@ -800,6 +809,8 @@ def _build_archive(
     if snapshot is None:
         settings = {"last_ai_archive_ts": str(updated_at)}
         if reuse:
+            if paired:
+                reuse.data["stamp_scope"] = stamp_scope
             reuse.stamps = {rel: inventory[rel] for rel in new_hashes if rel in inventory}
             receipts = reuse.receipts(new_hashes)
             delta = reuse.cache()

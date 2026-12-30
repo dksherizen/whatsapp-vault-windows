@@ -731,7 +731,7 @@ class VaultDB:
         with self._lock:
             return self._conn.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is not None
 
-    def existing_attachments(self, keys: list[tuple[int, str]]) -> dict[tuple[int, str], tuple[str, str, int]]:
+    def existing_attachments(self, keys: list[tuple[int, str]]) -> dict[tuple[int, str], tuple[str, str, int, str, bool, bool]]:
         """Only match an attachment already linked to this exact chat and message."""
         if not keys:
             return {}
@@ -739,12 +739,14 @@ class VaultDB:
         with self._lock:
             rows = self._conn.execute(
                 f"""WITH requested(chat_id, stanza) AS (VALUES {marks})
-                    SELECT r.chat_id, r.stanza, a.sha256, a.rel_path, a.size_bytes
+                    SELECT r.chat_id, r.stanza, a.sha256, a.rel_path, a.size_bytes,
+                           m.sender_name, m.reply_preview != '', m.ios_message_type IS NOT NULL
                     FROM requested r JOIN messages m ON m.chat_id=r.chat_id AND m.external_id=r.stanza
                     JOIN media a ON a.sha256=m.media_sha256""",
                 [value for key in keys for value in key],
             )
-            return {(chat, stanza): (sha, rel, size) for chat, stanza, sha, rel, size in rows}
+            return {(chat, stanza): (sha, rel, size, sender or "", bool(reply), bool(typed))
+                    for chat, stanza, sha, rel, size, sender, reply, typed in rows}
 
     def existing_text_stanzas(self, keys: list[tuple[int, str]]) -> dict[tuple[int, str], tuple[str, bool, bool]]:
         """Fetch only fields that a repeated text message can enrich, by exact chat and stanza ID."""

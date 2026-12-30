@@ -369,3 +369,124 @@ def test_saved_apple_progress_and_usb_progress_are_independent(peers):
         status = app.usb_manager.get_state()
     assert status["elapsed"] == 260 and status["percent"] == 22.3
     assert "1,500 of 6,727" in status["message"]
+
+
+def test_resume_large_sync_after_committed_media_batch(peers, monkeypatch):
+    from whatsapp_vault import cloud_sync
+
+    a, b, folder = peers
+    for app in (a, b):
+        connect_beta(app.db, str(folder))
+    monkeypatch.setattr(cloud_sync, "_MEDIA_BATCH", 32)
+    seed(a.db, 0, 4000, 40)
+    copy = cloud_sync._copy_verified_blob
+    seen = set()
+    first = set()
+
+    def fail_after_checkpoint(src, dst, sha, **kwargs):
+        if len(a.db.get_applied_bundle_ids()) == 2:
+            raise OSError("synthetic interruption")
+        first.add(sha)
+        return copy(src, dst, sha, **kwargs)
+
+    def events(stage, done, total):
+        if stage == "Checking and copying outgoing originals" and done == 0:
+            assert total == 40
+            # Another PC can read text even before the first original is checked.
+            assert b.auto_sync()["report"]["messages_pulled"] == 3960
+
+    with patch.object(cloud_sync, "_copy_verified_blob", fail_after_checkpoint):
+        with pytest.raises(OSError, match="synthetic interruption"):
+            cloud_sync.sync_with_shared_folder(a.db, folder, progress=events)
+    assert len(first) == 32
+    assert a.db.count_unpushed_messages() == 8
+    assert b.auto_sync()["report"]["messages_pulled"] == 32
+
+    def observe(src, dst, sha, **kwargs):
+        seen.add(sha)
+        return copy(src, dst, sha, **kwargs)
+
+    with patch.object(cloud_sync, "_copy_verified_blob", observe):
+        result = a.auto_sync()["report"]
+    assert result["messages_pushed"] == 8 and not result["messages_deferred"]
+    assert len(seen) == 8 and first.isdisjoint(seen)
+    assert b.auto_sync()["report"]["messages_pulled"] == 8
+    assert not b.auto_sync()["report"]["messages_pulled"]
+    check(b.db, 4000, 40)
+
+
+def test_shared_pages_reuse_private_stamps_and_verify_on_demand(peers, monkeypatch):
+    from whatsapp_vault import ai_archive
+    from whatsapp_vault.cloud_sync import readable_archive_path
+
+    app, _, folder = peers
+    connect_beta(app.db, str(folder))
+    seed(app.db, 0, 3, 0)
+    app.auto_sync()
+    pages = readable_archive_path(app.db, folder)
+    old = next((pages / "by-chat").rglob("*.csv"))
+    expected = old.read_bytes()
+    hashed = []
+    digest = ai_archive._file_digest
+
+    def track(path):
+        hashed.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(ai_archive, "_file_digest", track)
+    def append(n):
+        app.db.insert_message(chat_jid="sample@test", external_id=f"new-{n}",
+                              timestamp=1600000000 + n, body=f"sample {n}")
+        app.db.refresh_all_chat_stats()
+        assert app.auto_sync()["state"] == "checked"
+
+    append(1)
+    assert old not in hashed
+    old.write_bytes(b"damaged")
+    append(2)
+    assert old.read_bytes() == expected and old in hashed
+    old.unlink()
+    append(3)
+    assert old.read_bytes() == expected
+    # Even with no new messages the explicit folder check must verify bytes.
+    hashed.clear()
+    app.sync_folder(folder, refresh_ai_archive=False, verify_pages=True)
+    assert old in hashed
+    from datetime import date
+    hashed.clear()
+    ai_archive.build_ai_archive(app.db, pages, automatic=True, recent_day=date(2035, 2, 3))
+    assert old in hashed
+
+
+def test_large_sync_defers_linked_enrichment_and_respects_scope(peers):
+    a, b, folder = peers
+    for app in (a, b):
+        connect_beta(app.db, str(folder))
+    seed(a.db, 0, 3200, 32)
+    cid = a.db.get_sync_filter()["effective_chat_ids"][0]
+    private = a.db.media_store.store_bytes(b"excluded", original_name="excluded.txt")
+    a.db.register_media(private)
+    a.db.insert_message(chat_jid="excluded@test", timestamp=1, body="local",
+                        message_type="document", media_sha256=private.sha256)
+    a.db.upsert_media_enrichment(private.sha256, kind="document", summary="excluded")
+    a.db.set_sync_filter(mode="selected", allowed_chat_ids=[cid])
+    original = a.db.get_unpushed_payload(allowed_chat_ids=[cid])["media"][0]
+    sha = original["sha256"]
+    src = a.db.media_store.root / original["rel_path"]
+    data = src.read_bytes()
+    src.unlink()
+    a.db.upsert_media_enrichment(sha, kind="document", summary="delayed")
+    result = a.auto_sync()["report"]
+    assert result["messages_deferred"] == 1 and result["messages_pushed"] == 3199
+    assert not result["enrichments_pushed"]
+    assert b.auto_sync()["report"]["messages_pulled"] == 3199
+    assert not b.db.get_media_enrichment(sha)
+    src.write_bytes(data)
+    retry = a.auto_sync()["report"]
+    assert retry["messages_pushed"] == retry["enrichments_pushed"] == 1
+    assert b.auto_sync()["report"]["messages_pulled"] == 1
+    assert b.db.get_media_enrichment(sha)["summary"] == "delayed"
+    assert not b.db.get_chat_by_jid("excluded@test")
+    assert not (folder / "media" / private.rel_path).exists()
+    assert not b.db.get_media_enrichment(private.sha256)
+    check(b.db, 3200, 32)

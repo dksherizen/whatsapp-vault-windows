@@ -81,8 +81,11 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         protected override WebRequest GetWebRequest(Uri uri){
             var r=(HttpWebRequest)base.GetWebRequest(uri);
             r.AllowAutoRedirect=false;
-            r.Timeout=System.Threading.Timeout.Infinite;
-            r.ReadWriteTimeout=System.Threading.Timeout.Infinite;
+            // A long sync and another local request can occupy both default
+            // connections. Keep read-only progress polling independent.
+            bool progress=uri.AbsolutePath=="/api/sync/progress";
+            if(progress)r.ConnectionGroupName="VaultProgress";
+            r.Timeout=r.ReadWriteTimeout=progress?5000:System.Threading.Timeout.Infinite;
             return r;
         }
     }
@@ -1372,9 +1375,23 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
         if(total>0)label+=String.Format("   ·   {0:N0} of {1:N0}   ·   {2:0.#}%",n,total,pct);
         Activity("SavedActivity",label+savedEstimate.Remaining(S(saved,"start")+step.Split('·')[0]+total,pct),pct);
     }
+    readonly System.Diagnostics.Stopwatch folderRequest=new System.Diagnostics.Stopwatch();
+    void DelayedFolderStatus(){
+        if(!folderRunning && !autoRunning && !manualSync)return;
+        lastRenderedRun="";
+        Activity("FolderActivity","This PC   ·   Waiting for a fresh folder update. Time left unknown.",0);
+        Get<ProgressBar>("FolderBar").Visibility=Visibility.Collapsed;
+        Say("FolderStage","Waiting for a fresh folder update");
+        Say("FolderCounts","Progress delayed. Vault will check again automatically.");
+    }
     async Task PollFolder(){
-        if(folderPolling || (!Window.IsVisible && !folderRunning && !autoRunning && !manualSync))return;
+        if(folderPolling){
+            if(folderRequest.Elapsed.TotalSeconds>=5)DelayedFolderStatus();
+            return;
+        }
+        if(!Window.IsVisible && !folderRunning && !autoRunning && !manualSync)return;
         folderPolling=true;
+        folderRequest.Restart();
         int current=pairing;
         try{
             var data=await Api("sync/progress");
@@ -1382,10 +1399,8 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             SavedActivity(Value(data,"saved_import") as Row);
             RenderFolder(data);
         }catch(Exception){
-            lastRenderedRun="";
-            Activity("FolderActivity","Folder   ·   Waiting for a progress update",0);
-            Say("FolderCounts","Waiting for a progress update from Vault…");
-        }finally{folderPolling=false;}
+            if(current==pairing)DelayedFolderStatus();
+        }finally{folderRequest.Stop();folderPolling=false;}
     }
     void RenderFolder(Row data){
         string run=S(data,"run"), state=S(data,"state");
@@ -1407,7 +1422,9 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             string counts="Elapsed "+elapsed;
             if(total>0){
                 bar.Value=100.0*done/total;
-                step+="   ·   "+Math.Floor(bar.Value)+"% of this step";
+                string pct=done==total?"100":done>0 && bar.Value<0.1?"<0.1":
+                    (Math.Floor(bar.Value*10)/10).ToString("0.#");
+                step+="   ·   "+pct+"% of this step";
                 counts=String.Format("{0:N0} of {1:N0} processed   ·   {2:N0} left   ·   ",done,total,total-done)+counts;
             }
             counts+=folderEstimate.Remaining(run+S(data,"stage")+":"+total,total>0?bar.Value:0);
@@ -1415,7 +1432,7 @@ internal sealed class Desktop : System.Windows.Forms.IWin32Window {
             Say("FolderStage",step);
             Say("FolderCounts",counts);
             Say("SyncInfo",S(data,"stage").Contains("outgoing originals")?
-                "Vault checks attachments before writing the messages. You can leave it running in the tray.":
+                "Vault verifies originals before sharing their messages. Online-only files can take longer.":
                 "You can use Chats or close the window to keep syncing in the tray.");
             return;
         }
