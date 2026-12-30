@@ -88,7 +88,8 @@ Wait-View {$win.FindName('LocalCounts').Text.Contains('320 messages') -and $win.
 Wait-View {$win.FindName('OpenReadable').IsVisible -and $win.FindName('OpenReadable').Content -eq 'Open AI-readable chats'}
 Wait-View {$win.FindName('OpenShared').IsVisible -and $win.FindName('Share').Content -eq 'Change location'}
 Wait-View {$win.FindName('LastSuccess').Text.StartsWith('Last successful folder check on this PC') -and $win.FindName('SyncInfo').Text.Contains('320 messages')}
-Wait-View {$win.FindName('UploadNotice').IsVisible -and $win.FindName('FolderStage').Text -eq 'Folder check complete on this PC'}
+# The peer can already have posted a new bundle after the initial local check.
+Wait-View {$win.FindName('UploadNotice').IsVisible -and !$win.FindName('FolderStage').Text.Contains('100%')}
 Wait-View {$win.FindName('SyncInfo').Text.Contains('1 media file') -and $win.FindName('SyncInfo').Text.Contains('AI archive files written to folder')}
 $report=[System.Collections.Generic.Dictionary[string,object]]::new()
 $report['synced_at']=1700000600
@@ -143,7 +144,7 @@ $sample['total']=6727
 $render=$type.GetMethod('RenderFolder',$flags)
 $render.Invoke($app,@($sample))
 if (!$win.FindName('FolderActivity').Text.Contains('22%') -or !$win.FindName('FolderActivity').Text.Contains('00:04:20') -or !$win.FindName('FolderActivityBar').IsVisible) {throw 'Missing archive progress on Backup'}
-Wait-View {$win.FindName('FolderActivity').Text.Contains('Folder check complete on this PC')}
+Wait-View {$win.FindName('FolderActivity').Text.Contains('Folder check complete on this PC') -and $win.FindName('FolderStage').Text -eq 'Folder check complete on this PC'}
 if (!$win.FindName('FolderActivity').Text.Contains('Cloud upload unverified') -or $win.FindName('FolderActivity').Text.Contains('100%') -or $win.FindName('FolderActivityBar').IsVisible) {throw 'Local completion must not claim cloud delivery'}
 $reminders=[System.Collections.Generic.List[string]]::new()
 $type.GetField('BackupReminder',$flags).SetValue($app,[Action[string]]{ param($message) $reminders.Add($message) })
