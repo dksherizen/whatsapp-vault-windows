@@ -88,7 +88,11 @@ def main():
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
-            print(ascii(result.stdout))
+            # Surface the failed assertion before the traceback in the CI annotations.
+            if result.returncode:
+                print(ascii(result.stdout[-2400:]), flush=True)
+            else:
+                print(ascii(result.stdout))
             result.check_returncode()
             start.assert_not_called()
             assert [call.args[0] for call in save.call_args_list] == [

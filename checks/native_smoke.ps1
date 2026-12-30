@@ -19,6 +19,9 @@ function Wait-View([scriptblock]$check) {
         Start-Sleep -Milliseconds 250
     } while([DateTime]::UtcNow -lt $end)
     Write-Output $win.FindName("AutoStatus").Text
+    foreach ($label in 'FolderStage','LastSuccess','SyncInfo','FolderActivity') {
+        Write-Output "$label=$($win.FindName($label).Text)"
+    }
     Write-Output ("Failed view check {0} status={1} rows={2} title={3}" -f $check,$win.FindName("Status").Text,$thread.Items.Count,$win.FindName("TitleLine").Text)
     throw "test failed"
 }
