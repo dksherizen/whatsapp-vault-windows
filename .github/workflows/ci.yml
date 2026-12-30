@@ -177,27 +177,31 @@ jobs:
           retention-days: 30
 
   attach-tested-2-1:
-    if: github.ref == 'refs/heads/beta/2.0' && github.event.head_commit.message == 'Package WhatsApp Vault 2.1.0 for Windows'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/beta/2.0' && github.event.head_commit.message == 'Package WhatsApp Vault 2.1.1 for Windows'
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: write
     steps:
-      - name: Verify the tested build and attach it to the empty 2.1.0 draft
+      - name: Verify the tested build and attach it to the empty 2.1.1 draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          sha=409e939cc93061eb858f44477db7d6078a3c6db3
-          gh api "repos/$GH_REPO/actions/runs/52508785381" | jq -e --arg sha "$sha" '.head_sha==$sha and .head_branch=="beta/2.0" and .conclusion=="success"'
-          gh api "repos/$GH_REPO/actions/artifacts/18139536515/zip" > build.zip
-          echo 'cf16e86f84db6bf4668a6d2640ff35183f66491e3962b3cf81776787d7abcb22  build.zip' | sha256sum -c -
-          setup=WhatsApp-Vault-Setup-2.1.0.exe
+          sha=de3d0c5bee3c0052f7f7075109cc2ed250f53fab
+          gh api "repos/$GH_REPO/actions/runs/52754621281" | jq -e --arg sha "$sha" '.head_sha==$sha and .head_branch=="beta/2.0" and .conclusion=="success"'
+          gh api "repos/$GH_REPO/actions/artifacts/18243435812/zip" > build.zip
+          echo 'dbafece46878d84ab26b054d4c4d294f2044ea385b00b1738d6ca3ab96a1182e  build.zip' | sha256sum -c -
+          setup=WhatsApp-Vault-Setup-2.1.1.exe
           portable=WhatsAppVault-Windows-Portable.zip
           unzip -q build.zip "$setup" "$portable"
           unzip -tq "$portable"
-          test "$(unzip -p "$portable" version.txt | tr -d '\r\n')" = 2.1.0
+          test "$(unzip -p "$portable" version.txt | tr -d '\r\n')" = 2.1.1
           sha256sum "$setup" "$portable"
-          gh api "repos/$GH_REPO/releases/502432671" | jq -e --arg sha "$sha" '.draft and .tag_name=="v2.1.0" and .target_commitish==$sha and (.assets | length)==0'
-          gh release upload v2.1.0 "$setup" "$portable"
+          gh api "repos/$GH_REPO/releases/503949044" | jq -e --arg sha "$sha" '.draft and .tag_name=="v2.1.1" and .target_commitish==$sha and (.assets | length)==0'
+          gh release upload v2.1.1 "$setup" "$portable"
+          for file in "$setup" "$portable"; do
+            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
+            gh api "repos/$GH_REPO/releases/503949044" | jq -e --arg file "$file" --arg digest "$digest" '.draft and (.assets | length)==2 and any(.assets[]; .name==$file and .state=="uploaded" and .digest==$digest)'
+          done

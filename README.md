@@ -1,6 +1,6 @@
 # WhatsApp Vault 2.1 for Windows
 
-[2.1.0 Windows installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.1.0/WhatsApp-Vault-Setup-2.1.0.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.1.0/WhatsAppVault-Windows-Portable.zip) · [Previous 2.0.10 release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v2.0.10)
+[2.1.1 Windows installer](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.1.1/WhatsApp-Vault-Setup-2.1.1.exe) · [Portable ZIP](https://github.com/dksherizen/whatsapp-vault-windows/releases/download/v2.1.1/WhatsAppVault-Windows-Portable.zip) · [Previous 2.0.10 release](https://github.com/dksherizen/whatsapp-vault-windows/releases/tag/v2.0.10)
 
 Search WhatsApp chats, play voice notes and keep an AI-readable history on your PC. Choose one private synced folder if you want to share that history between computers.
 
@@ -27,7 +27,7 @@ Use **Storage → Check disk space** to review the size of your local data, USB 
 
 In 2.1.1, **Folder check complete on this PC** and the counts for messages, media and readable archive files refer to work on this computer. Even with zero media files, Vault can write thousands of Markdown and CSV files. Before reading them online, check your cloud app. In Google Drive for desktop, wait for **Sync activity** to show **Up to date**.
 
-On the 2.1.1 development branch, automatic syncs can reuse unchanged readable pages checked earlier that day. Use **Sync now** for a full check of this PC’s shared readable pages. For large outgoing transfers, other PCs can receive text first. If interrupted, Vault retries the unfinished attachments on its next pass.
+In 2.1.1, automatic syncs can reuse unchanged readable pages checked earlier that day. Use **Sync now** for a full check of this PC’s shared readable pages. For large outgoing transfers, other PCs can receive text first. If interrupted, Vault retries the unfinished attachments on its next pass.
 
 ## Back up when you plug in
 
